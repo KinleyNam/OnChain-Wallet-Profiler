@@ -1,60 +1,99 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  Activity,
-  ArrowDownUp,
-  ArrowLeftRight,
-  ArrowRight,
-  ArrowUpRight,
-  Clock3,
-  Coins,
-  FileDown,
-  IdCard,
-  Images,
-  Layers,
-  MoonStar,
-  Search,
-  ShieldCheck,
-  Wallet,
+  Activity, ArrowDownUp, ArrowRight, ArrowUpRight, BarChart3, BookOpen,
+  Clock3, FileJson, Layers3, MoonStar, Repeat2,
+  ScanSearch, Search, ShieldCheck, Timer, TrendingUp, UserRoundSearch, Wallet, Waves,
 } from 'lucide-react';
-import { DemoButton } from './demo-button';
 
 const views = [
-  { route: 'Overview', path: '/overview', title: 'See the whole wallet', detail: 'Balance, P&L, primary profile and activity at a glance.', icon: IdCard },
-  { route: 'Balances', path: '/balances', title: 'Read every holding', detail: 'Current tokens with USD value, share and 24 hour change.', icon: Wallet },
-  { route: 'Activity', path: '/activity', title: 'Map daily activity', detail: 'A heatmap and filterable list of every verified transaction.', icon: Activity },
-  { route: 'Token-movements', path: '/token-movements', title: 'Follow token movements', detail: 'Every transfer in and out, grouped by token and direction.', icon: ArrowLeftRight },
-  { route: 'Fund-flows', path: '/fund-flows', title: 'Trace fund flows', detail: 'Who sends and receives value, ranked by share of total flow.', icon: ArrowDownUp },
-  { route: 'Protocols-used', path: '/protocols-used', title: 'Spot protocol usage', detail: 'Protocols ranked by interactions, plus open DeFi positions.', icon: Layers },
-  { route: 'Risk-indicators', path: '/risk-indicators', title: 'Check risk signals', detail: 'Six behavioral signals with the exact value that triggered them.', icon: ShieldCheck },
-  { route: 'Profile-evidence', path: '/profile-evidence', title: 'Inspect the evidence', detail: 'The rules, measurements and missing data behind every profile.', icon: FileDown },
+  { label: 'Overview', route: 'Overview', icon: BarChart3, title: 'See the whole wallet', text: 'Balances, profile decisions, activity, and the records behind them.' },
+  { label: 'Balances', route: 'Balances', icon: Wallet, title: 'Read every holding', text: 'Current Ethereum assets with USD values and allocation.' },
+  { label: 'Activity', route: 'Activity', icon: Activity, title: 'Map daily activity', text: 'Explore transactions, timing, and the activity heatmap.' },
+  { label: 'Token movements', route: 'Token-movements', icon: ArrowDownUp, title: 'Follow token movements', text: 'Filter incoming and outgoing ETH and token transfers.' },
+  { label: 'Fund flows', route: 'Fund-flows', icon: Waves, title: 'Trace fund flows', text: 'See incoming and outgoing value by counterparty.' },
+  { label: 'Protocols used', route: 'Protocols-used', icon: Layers3, title: 'Spot protocol usage', text: 'Inspect attributed interactions and their transactions.' },
+  { label: 'Risk indicators', route: 'Risk-indicators', icon: ShieldCheck, title: 'Check activity signals', text: 'Review six behavioral indicators with their measured values.' },
+  { label: 'Profile evidence', route: 'Profile-evidence', icon: BookOpen, title: 'Inspect the evidence', text: 'Read each rule result and its related transactions.' },
 ];
-
-const signals = [
-  ['Transaction bursts', '8+ transaction in 10 minutes', Activity],
-  ['Repeated patterns', 'One type dominating activity', Layers],
-  ['Timing checks', 'Same minute, every hour', Clock3],
-  ['DeFi positions', 'Supplied, borrowed, staked', Coins],
-  ['Verified receipts', 'Confirmed on chain', ShieldCheck],
-  ['Risk score', 'Share of signals detected', IdCard],
-  ['Trade P&L', 'Realized profit and win rate', ArrowUpRight],
-  ['JSON export', 'Take the full analysis', FileDown],
-  ['Balance history', 'Historical token balances', Wallet],
-  ['NFT activity', 'Verified trades and collections', Images],
-  ['Protocol usage', 'Interactions across Ethereum', Layers],
-] as const;
 
 const profiles = [
-  { icon: Activity, title: 'Active Trader', detail: '10+ verified DEX trades on 3+ days' },
-  { icon: Clock3, title: 'Long-Term Holder', detail: '80%+ of starting value retained' },
-  { icon: Layers, title: 'DeFi Participant', detail: '5+ DeFi actions across 2+ protocols' },
-  { icon: Coins, title: 'Staking Participant', detail: 'Verified deposit held 14+ days' },
-  { icon: MoonStar, title: 'Dormant or New', detail: 'Under 30 days old, or 90 days inactive' },
+  { icon: Activity, title: 'Active trader', detail: '10+ verified DEX trades on 3+ days' },
+  { icon: Clock3, title: 'Long-term holder', detail: '80%+ of starting value retained' },
+  { icon: Layers3, title: 'DeFi participant', detail: '5+ verified DeFi actions' },
+  { icon: Wallet, title: 'Staking participant', detail: 'Verified position, deposit and 14+ days' },
+  { icon: MoonStar, title: 'Dormant or new wallet', detail: 'New with little activity, or 90 days inactive' },
 ];
+
+const riskBands = [
+  { name: 'Low', range: 'Score under 30', detail: 'Few or no unusual patterns were detected.', tone: 'low' },
+  { name: 'Moderate', range: 'Score 30–59', detail: 'Some behaviour is worth a closer look.', tone: 'moderate' },
+  { name: 'High', range: 'Score 60 and above', detail: 'Several unusual patterns were detected at once.', tone: 'high' },
+];
+
+const signalCards = [
+  { icon: Activity, title: 'Transaction bursts', detail: 'Busiest 10-minute window' },
+  { icon: Repeat2, title: 'Repeated patterns', detail: 'One transaction type dominating activity' },
+  { icon: Timer, title: 'Timing checks', detail: 'Repeated minute of activity' },
+  { icon: Layers3, title: 'DeFi evidence', detail: 'Verified actions in the profile rules' },
+  { icon: ShieldCheck, title: 'Verified receipts', detail: 'On-chain transaction status when available' },
+  { icon: BarChart3, title: 'Activity score', detail: 'Share of six signals detected' },
+  { icon: TrendingUp, title: 'Trade P&L', detail: 'Realized results when reported' },
+  { icon: FileJson, title: 'JSON export', detail: 'Download the analysis result' },
+  { icon: Clock3, title: 'Balance snapshots', detail: 'Historical records when available' },
+  { icon: Layers3, title: 'Protocol interactions', detail: 'Named transactions and their evidence' },
+  { icon: Waves, title: 'Counterparty flows', detail: 'Priced incoming and outgoing transfers' },
+];
+
+const processSteps = [
+  { icon: ScanSearch, title: 'Paste an address', detail: 'Enter any Ethereum wallet address to begin.' },
+  { icon: Clock3, title: 'We gather and verify', detail: 'Retrieve balances, transactions, counterparties and available receipt status.' },
+  { icon: UserRoundSearch, title: 'Build the behavioral profile', detail: 'Score each assessable profile against the defined rules.' },
+  { icon: ShieldCheck, title: 'Read the evidence', detail: 'Inspect matched rules, related transactions and missing inputs.' },
+];
+
+function ProcessCube({ phase }: { phase: number }) {
+  const cube = (x: number, y: number, z: number, className = '') => {
+    const centerX = 180 + (x - y) * 58;
+    const centerY = 126 + (x + y) * 30 - z * 66;
+    const top = `${centerX},${centerY} ${centerX + 58},${centerY + 30} ${centerX},${centerY + 60} ${centerX - 58},${centerY + 30}`;
+    const left = `${centerX - 58},${centerY + 30} ${centerX},${centerY + 60} ${centerX},${centerY + 126} ${centerX - 58},${centerY + 96}`;
+    const right = `${centerX + 58},${centerY + 30} ${centerX},${centerY + 60} ${centerX},${centerY + 126} ${centerX + 58},${centerY + 96}`;
+    return (
+      <g className={`cube-cell ${className}`} key={`${x}-${y}-${z}-${className}`}>
+        <polygon className="cube-face cube-face-top" points={top} />
+        <polygon className="cube-face cube-face-left" points={left} />
+        <polygon className="cube-face cube-face-right" points={right} />
+      </g>
+    );
+  };
+
+  const fixedCubes = [
+    [0, 0, 0], [0, 1, 0], [1, 0, 0],
+    [0, 0, 1], [0, 1, 1], [1, 0, 1],
+  ] as const;
+
+  return (
+    <svg className={`process-cube cube-phase-${phase}`} viewBox="0 0 360 390" aria-labelledby="process-cube-title">
+      <title id="process-cube-title">Analysis process animation, step {phase + 1} of 4</title>
+      <g className="cube-stack">
+        {fixedCubes.map(([x, y, z]) => cube(x, y, z))}
+        {cube(1, 1, 0, 'cube-cell-bottom-moving')}
+        {cube(1, 1, 1, 'cube-cell-top-moving')}
+      </g>
+    </svg>
+  );
+}
 
 export default function Landing() {
   const [address, setAddress] = useState('');
   const [error, setError] = useState('');
-
+  const [activeStep, setActiveStep] = useState(0);
+  useEffect(() => {
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    if (reducedMotion.matches) return;
+    const timer = window.setInterval(() => setActiveStep((current) => (current + 1) % processSteps.length), 5000);
+    return () => window.clearInterval(timer);
+  }, []);
   function openProfile(event: React.SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     const value = address.trim();
@@ -62,189 +101,120 @@ export default function Landing() {
       setError('Enter an Ethereum address: 0x followed by 40 hexadecimal characters.');
       return;
     }
-    window.location.assign('/profiler?address=' + encodeURIComponent(value));
+    window.location.assign('/profiler/Overview?address=' + encodeURIComponent(value));
   }
-
   return (
-    <div className="landing">
+    <div className="landing refreshed-landing">
       <header className="landing-header">
         <div className="landing-wrap landing-nav">
-          <div className="brand-group">
-            <a href="/" className="brand" aria-label="OnChain home">
-              <img className="brand-logo" src="/brand-logo.png" alt="" />
-              <span>OnChain Wallet Profiler</span>
-            </a>
-            <DemoButton />
-          </div>
+          <a href="/" className="brand" aria-label="OnChain home">
+            <img className="brand-logo" src="/brand-logo.png" alt="" />
+            <span>OnChain Wallet Profiler</span>
+          </a>
           <nav aria-label="Main navigation">
-            <a href="#views">Views</a>
+            <a href="#views">Features</a>
             <a href="#how-it-works">How it works</a>
             <a href="#risk">Risk</a>
             <a href="#profiles">Profiles</a>
-            <a className="nav-cta" href="/profiler">
-              Open Profiler <ArrowRight size={16} />
-            </a>
+            <a className="nav-cta" href="/profiler/Overview">Open profiler <ArrowRight size={15} /></a>
           </nav>
         </div>
       </header>
-
       <main>
-        <section className="landing-wrap landing-hero" aria-labelledby="landing-title">
+        <section className="landing-wrap landing-hero refreshed-hero">
           <div className="hero-copy">
-            <h1 id="landing-title">Analyze. Understand. <em>TRUST</em></h1>
-            <p>
-              Get a complete on-chain identity of any Ethereum wallet —<br className="desktop-break" />
-              with behavioural profiles, risk insights, and supporting evidence.
-            </p>
+            <h1>Analyze. Understand. <em>TRUST</em></h1>
+            <p>Explore available Ethereum wallet records with behavioral profiles, activity signals, and supporting evidence.</p>
             <form className="home-search" onSubmit={openProfile}>
-              <label className="sr-only" htmlFor="home-wallet">Ethereum wallet address</label>
               <div className="home-search-field">
-                <Search size={18} aria-hidden="true" />
+                <Search size={17} aria-hidden="true" />
                 <input
-                  id="home-wallet"
+                  aria-label="Ethereum wallet address"
                   autoComplete="off"
                   spellCheck={false}
                   placeholder="0x... paste any Ethereum wallet address"
                   value={address}
-                  onChange={(event) => {
-                    setAddress(event.target.value);
-                    setError('');
-                  }}
+                  onChange={(event) => { setAddress(event.target.value); setError(''); }}
                   aria-invalid={!!error}
-                  aria-describedby={error ? 'home-error' : undefined}
                 />
+                <button type="submit">Analyze <ArrowRight size={15} /></button>
               </div>
-              <button className="home-analyze" type="submit">
-                Analyze <ArrowRight size={17} />
-              </button>
-              {error && <p className="home-error" id="home-error" role="alert">{error}</p>}
+              {error && <p className="home-error" role="alert">{error}</p>}
             </form>
           </div>
-
-          <div className="landing-preview" aria-label="Wallet profile preview">
-            <img src="/wallet-preview.png" alt="Preview of wallet activity, balances, and profile evidence" />
-            <div className="preview-shade" />
-            <div className="preview-copy">
+          <div className="hero-showcase" aria-label="Preview of the wallet profiler layout">
+            <div className="hero-preview" aria-hidden="true">
+              <div className="preview-top"><img src="/brand-logo.png" alt="" /><span>OnChain Wallet Profiler</span><i /></div>
+              <div className="preview-tabs"><span>Overview</span><span>Balances</span><span>Activity</span><span>Token movements</span><span>Fund flows</span></div>
+              <div className="preview-grid">
+                <div className="preview-profile"><span className="preview-donut" /><div><i /><i /><i /></div></div>
+                <div className="preview-metrics"><i /><i /><i /><i /></div>
+                <div className="preview-chart">{[18, 33, 22, 44, 29, 50, 36, 63, 42, 71, 56, 85, 64, 78, 52, 69].map((n, i) => <span key={i} style={{ height: `${n}%` }} />)}</div>
+                <div className="preview-heat">{Array.from({ length: 48 }, (_, i) => <span key={i} className={`heat level-${i % 6}`} />)}</div>
+              </div>
+            </div>
+            <div className="showcase-message">
               <h2>Every Wallet Tells a Story.</h2>
-              <p>
-                We read the transactions, examine every detail, and show<br className="desktop-break" />
-                you exactly why a wallet behaves the way it does.<br />
-                No black boxes. No guesswork. Just evidence.
-              </p>
+              <p>Read the transactions, inspect the profile rules, and see the evidence behind each decision.<br />Available data and missing inputs stay visible.</p>
             </div>
           </div>
         </section>
-
-        <section className="landing-wrap landing-facts" aria-label="Profiler overview">
+        <section className="landing-wrap landing-counts" aria-label="Profiler capabilities">
           <div><strong>8</strong><span>Analysis views</span></div>
           <div><strong>5</strong><span>Behavioral profiles</span></div>
-          <div><strong>6</strong><span>Risk signals</span></div>
-          <div><strong>5,000</strong><span>Transactions per scan</span></div>
+          <div><strong>6</strong><span>Activity signals</span></div>
+          <div><strong>Live</strong><span>Ethereum data</span></div>
         </section>
-
-        <section className="landing-wrap landing-section views-section" id="views">
-          <div className="landing-heading">
-            <span className="section-kicker">8 VIEWS. ONE WALLET.</span>
-            <h2>Everything a wallet<br />did, in one place.</h2>
-            <p>No manual block explorer digging. Open any view and the evidence is already there.</p>
-          </div>
+        <section className="landing-wrap landing-views" id="views">
+          <div className="section-intro"><span>8 views. One wallet.</span><h2>Everything a wallet<br />did, in one place.</h2><p>Open any view and follow the records behind the result.</p></div>
           <div className="view-grid">
-            {views.map(({ route, path, title, detail, icon: Icon }) => (
-              <a className="view-card" href={`/profiler${path}`} key={path}>
-                <span className="view-icon"><Icon size={21} aria-hidden="true" /></span>
-                <ArrowUpRight className="view-open" size={16} aria-hidden="true" />
-                <code>{path}</code>
-                <strong>{title}</strong>
-                <span>{detail}</span>
-                <span className="sr-only">Open {route}</span>
+            {views.map(({ label, route, icon: Icon, title, text }) => (
+              <a className="view-card" key={route} href={`/profiler/${route}`}>
+                <div className="view-card-top"><Icon size={21} /><ArrowUpRight size={15} /></div>
+                <small>/{label.toLowerCase().replaceAll(' ', '-')}</small>
+                <h3>{title}</h3><p>{text}</p>
               </a>
             ))}
           </div>
         </section>
-
-        <section className="landing-wrap landing-section signals-section">
-          <div className="landing-heading">
-            <span className="section-kicker">... AND MUCH MORE</span>
-            <h2>Every signal, measured.</h2>
-            <p>Checks, scores and data points that run on every analysis.</p>
-          </div>
-          <div className="signal-grid">
-            {signals.map(([title, detail, Icon]) => (
-              <div className="signal-card" key={title}>
-                <span className="signal-icon"><Icon size={20} aria-hidden="true" /></span>
-                <span><strong>{title}</strong><small>{detail}</small></span>
+        <section className="landing-wrap landing-signals" id="signals">
+          <div className="section-intro"><span>And much more</span><h2>Every signal, measured.</h2><p>Checks, scores and data points are shown when the supporting records are available.</p></div>
+          <div className="landing-signal-rows">
+            {[signalCards.slice(0, 4), signalCards.slice(4, 7), signalCards.slice(7)].map((row, index) => (
+              <div className={`landing-signal-row landing-signal-row-${index + 1}`} key={index}>
+                {row.map(({ icon: Icon, title, detail }) => (
+                  <article className="landing-signal-card" key={title}>
+                    <span className="landing-signal-icon"><Icon size={25} strokeWidth={1.8} aria-hidden="true" /></span>
+                    <div><h3>{title}</h3><p>{detail}</p></div>
+                  </article>
+                ))}
               </div>
             ))}
           </div>
         </section>
-
-        <section className="landing-wrap landing-section workflow-section" id="how-it-works">
-          <div className="workflow-intro">
-            <span className="section-kicker">HOW IT WORKS</span>
-            <h2>From address to<br />evidence in seconds.</h2>
-            <p>Only verified, successful, wallet-initiated transactions count toward a profile.</p>
-            <div className="workflow-cube" aria-hidden="true"><Layers size={126} strokeWidth={0.7} /></div>
+        <section className="landing-wrap landing-steps" id="how-it-works">
+          <div className="steps-copy">
+            <div><span className="eyebrow">How it works</span><h2>From address to<br />evidence.</h2><p>Available records are gathered, checked and scored before the result is shown.</p></div>
+            <ProcessCube phase={activeStep} />
           </div>
-          <ol className="workflow-steps">
-            {[
-              ['Paste an address', 'Any Ethereum wallet. Pick a 30, 90 or 180 day window.', Search],
-              ['We gather and verify', 'Balances, transactions and counterparties are pulled and each receipt is confirmed.', Clock3],
-              ['Get a behavioural profile', 'Each profile is scored against published rules, never guessed.', IdCard],
-              ['Read the evidence', 'Every result comes with the values and rules that produced it.', ShieldCheck],
-            ].map(([title, detail, Icon], index) => {
-              const StepIcon = Icon as typeof Search;
-              return (
-                <li className={index === 0 ? 'active' : ''} key={title as string}>
-                  <span className="workflow-icon"><StepIcon size={20} aria-hidden="true" /></span>
-                  <span className="workflow-step-copy">
-                    <small>Step 0{index + 1}</small>
-                    <strong>{title as string}</strong>
-                    <span>{detail as string}</span>
-                  </span>
-                </li>
-              );
-            })}
+          <ol aria-label="Wallet analysis process">
+            {processSteps.map(({ icon: Icon, title, detail }, index) => <li className={activeStep === index ? 'is-active' : ''} aria-current={activeStep === index ? 'step' : undefined} key={title}><span className="step-icon"><Icon size={24} strokeWidth={1.8} /></span><div><span className="step-number">Step 0{index + 1}</span><h3>{title}</h3><p>{detail}</p></div></li>)}
           </ol>
         </section>
-
-        <section className="landing-wrap landing-section profiles-section" id="profiles">
-          <div className="landing-heading">
-            <span className="section-kicker">BEHAVIOURAL PROFILES</span>
-            <h2>Five profiles. Published rules.</h2>
-            <p>A profile is only assessed when its inputs can be verified. If data is missing, we say what is missing.</p>
-          </div>
-          <div className="profile-types">
-            {profiles.map(({ icon: Icon, title, detail }) => (
-              <article key={title}>
-                <span className="profile-type-icon"><Icon size={25} aria-hidden="true" /></span>
-                <span><strong>{title}</strong><small>{detail}</small></span>
-              </article>
-            ))}
+        <section className="landing-wrap landing-profiles" id="profiles">
+          <div className="section-intro"><span>Behavioral profiles</span><h2>Five profiles. Defined rules.</h2><p>A profile is assigned only when its inputs can be verified. Missing inputs stay visible.</p></div>
+          <div className="profile-card-grid">
+            {profiles.map(({ icon: Icon, title, detail }) => <article key={title}><span className="profile-card-icon"><Icon size={28} strokeWidth={1.7} /></span><div><h3>{title}</h3><p>{detail}</p></div></article>)}
           </div>
         </section>
-
-        <section className="landing-wrap landing-section risk-section" id="risk">
-          <div className="landing-heading">
-            <span className="section-kicker">RISK INDICATORS</span>
-            <h2>A risk band, not a verdict.</h2>
-            <p>The score is the share of six behavioural signals detected. It is not a fraud, sanction, credit or investment-risk rating.</p>
-          </div>
-          <div className="risk-cards">
-            <article className="risk-card risk-low"><div><i /><span>Score under 30</span></div><strong>Low</strong><p>Few or no unusual patterns were detected.</p></article>
-            <article className="risk-card risk-moderate"><div><i /><span>Score 30 to 59</span></div><strong>Moderate</strong><p>Some behaviour may warrant a closer look.</p></article>
-            <article className="risk-card risk-high"><div><i /><span>Score 60 and above</span></div><strong>High</strong><p>Several unusual patterns were detected at once.</p></article>
+        <section className="landing-wrap landing-risk" id="risk">
+          <div className="section-intro"><span>Activity indicators</span><h2>An activity band, not a verdict.</h2><p>The score is the share of six behavioral signals detected. It is not a fraud, sanction, credit, or investment-risk rating.</p></div>
+          <div className="risk-band-grid">
+            {riskBands.map((band) => <article className={`risk-band-card risk-band-card-${band.tone}`} key={band.name}><div className="risk-band-head"><i /><span>{band.range}</span></div><h3>{band.name}</h3><p>{band.detail}</p></article>)}
           </div>
         </section>
       </main>
-
-      <footer className="landing-wrap landing-footer">
-        <a href="/" className="brand">
-          <img className="brand-logo" src="/brand-logo.png" alt="" />
-          <span>OnChain Wallet Profiler</span>
-        </a>
-        <p>Powered by Nansen AI</p>
-        <small className="footer-copyright">© {new Date().getFullYear()}</small>
-      </footer>
+      <footer className="landing-wrap landing-footer"><span>OnChain Wallet Profiler</span><span>Ethereum wallet analytics</span><span>© {new Date().getFullYear()}</span></footer>
     </div>
   );
 }
