@@ -1,5 +1,11 @@
 export type Direction = 'in' | 'out';
 
+export type RiskIndicators = {
+  score: number;
+  band: string;
+  signals: Array<{ name: string; detected: boolean; value: string; assessed?: boolean }>;
+};
+
 export const protocolDefinitions = [
   { name: 'Uniswap', letter: 'U', type: 'Decentralized exchange', color: '#9c83ee' },
   { name: 'Aave', letter: 'A', type: 'Lending & borrowing', color: '#8e91ba' },
@@ -67,11 +73,11 @@ export type HistoricalBalance = {
 };
 
 export type TradePerformance = {
-  tradedTokenCount: number;
-  tradedTimes: number;
-  realizedPnlUsd: number;
-  realizedPnlPercent: number;
-  winRate: number;
+  tradedTokenCount: number | null;
+  tradedTimes: number | null;
+  realizedPnlUsd: number | null;
+  realizedPnlPercent: number | null;
+  winRate: number | null;
 };
 
 export type DefiPosition = {
@@ -85,6 +91,7 @@ export type DefiPosition = {
 };
 
 export type WalletData = {
+  balanceSnapshotAvailable?: boolean;
   usdValuation?: 'complete' | 'partial' | 'unavailable';
   transactionCoverage?: { complete: boolean; limit: number; fetched: number };
   verifiedTransactionCoverage?: boolean;
@@ -124,6 +131,13 @@ export type WalletData = {
   address: string;
   days: number;
 };
+
+// Records saved before this field was added can still establish positive balances.
+export const hasBalanceSnapshot = (data: WalletData) =>
+  data.balanceSnapshotAvailable ?? data.holdings.length > 0;
+
+export const currentHoldings = (data: WalletData) =>
+  hasBalanceSnapshot(data) ? data.holdings.filter(({ balance }) => Number.isFinite(balance) && balance > 0) : [];
 
 export const shortAddress = (value: string) =>
   value && value.length >= 12 ? `${value.slice(0, 6)}…${value.slice(-4)}` : value || 'Unknown';

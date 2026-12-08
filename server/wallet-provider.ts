@@ -10,15 +10,11 @@ export type ProviderSettings = {
   ethereumRpcUrl?: string;
 };
 
-function statusRank(status: string) {
-  return status === 'ASSIGNED' ? 3 : status === 'NOT_ASSIGNED' ? 2 : 1;
-}
-
 function mergeProfiles(target: AnalysisRecord, candidate: AnalysisRecord) {
   for (const profile of candidate.profiles) {
     const index = target.profiles.findIndex((item) => item.name === profile.name);
     if (index < 0) target.profiles.push(profile);
-    else if (statusRank(profile.status) > statusRank(target.profiles[index].status))
+    else if (target.profiles[index].status === 'NOT_ASSESSED' && profile.status !== 'NOT_ASSESSED')
       target.profiles[index] = profile;
   }
   target.sources = [...new Set([
@@ -37,7 +33,7 @@ function reconcileDormancy(record: AnalysisRecord) {
   if (!Number.isFinite(cutoff)) return;
   const recentVerifiedSends = record.data.transactions.filter((transaction) => {
     const time = Date.parse(transaction.timestamp);
-    return transaction.successful === true &&
+    return transaction.successful !== undefined &&
       transaction.fromAddress?.toLowerCase() === record.address.toLowerCase() &&
       Number.isFinite(time) && time >= cutoff - 90 * 86_400_000 && time < cutoff;
   }).length;

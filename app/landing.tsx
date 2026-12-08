@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Activity, ArrowDownUp, ArrowRight, ArrowUpRight, BarChart3, BookOpen,
   Clock3, FileJson, Layers3, MoonStar, Repeat2,
@@ -42,7 +42,7 @@ const signalCards = [
   { icon: Clock3, title: 'Balance snapshots', detail: 'Historical records when available' },
   { icon: Layers3, title: 'Protocol interactions', detail: 'Named transactions and their evidence' },
   { icon: Waves, title: 'Counterparty flows', detail: 'Priced incoming and outgoing transfers' },
-];
+].map((card, index) => ({ ...card, delay: index * 110 }));
 
 const processSteps = [
   { icon: ScanSearch, title: 'Paste an address', detail: 'Enter any Ethereum wallet address to begin.' },
@@ -50,6 +50,187 @@ const processSteps = [
   { icon: UserRoundSearch, title: 'Build the behavioral profile', detail: 'Score each assessable profile against the defined rules.' },
   { icon: ShieldCheck, title: 'Read the evidence', detail: 'Inspect matched rules, related transactions and missing inputs.' },
 ];
+
+const capabilityCounts = [
+  { total: views.length, label: 'Analysis views' },
+  { total: profiles.length, label: 'Behavioral profiles' },
+  { total: 6, label: 'Activity signals' },
+];
+
+function CapabilityCounts() {
+  const section = useRef<HTMLElement>(null);
+  const [count, setCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    const element = section.current;
+    if (!element || !('IntersectionObserver' in window)) return;
+
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const lastCount = Math.max(...capabilityCounts.map(({ total }) => total));
+    let timer: number | undefined;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      if (motion.matches) return;
+
+      let current = 1;
+      setCount(current);
+      timer = window.setInterval(() => {
+        current = motion.matches ? lastCount : current + 1;
+        setCount(current);
+        if (current === lastCount) window.clearInterval(timer);
+      }, 150);
+    }, { threshold: 0.25 });
+    observer.observe(element);
+
+    return () => {
+      observer.disconnect();
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  return (
+    <section className="landing-wrap landing-counts" aria-label="Profiler capabilities" ref={section}>
+      {capabilityCounts.map(({ total, label }) => (
+        <div key={label}>
+          <strong>
+            <span className="sr-only">{total}</span>
+            <span aria-hidden="true">{Math.min(count ?? total, total)}</span>
+          </strong>
+          <span>{label}</span>
+        </div>
+      ))}
+      <div><strong>Live</strong><span>Ethereum data</span></div>
+    </section>
+  );
+}
+
+function TypedText({ text, letterDelay, startDelay }: {
+  text: string;
+  letterDelay: number;
+  startDelay: number;
+}) {
+  const [visibleLength, setVisibleLength] = useState(0);
+
+  useEffect(() => {
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const startedAt = performance.now() + startDelay;
+    let frame: number;
+    const typeNext = (now: number) => {
+      const elapsed = Math.max(0, now - startedAt);
+      const length = motion.matches ? text.length : Math.min(text.length, Math.floor(elapsed / letterDelay));
+      setVisibleLength(length);
+      if (length < text.length) frame = window.requestAnimationFrame(typeNext);
+    };
+    const finishForReducedMotion = () => {
+      if (!motion.matches) return;
+      window.cancelAnimationFrame(frame);
+      setVisibleLength(text.length);
+    };
+
+    frame = window.requestAnimationFrame(typeNext);
+    motion.addEventListener('change', finishForReducedMotion);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      motion.removeEventListener('change', finishForReducedMotion);
+    };
+  }, [text, letterDelay, startDelay]);
+
+  return (
+    <>
+      <span className="sr-only">{text}</span>
+      <span aria-hidden="true">
+        {Array.from(text.matchAll(/\S+/g), (match) => {
+          const [word] = match;
+          const start = match.index;
+          return (
+            <span key={start}>
+              {start > 0 && ' '}
+              <span className="typing-word">
+                {Array.from(word, (letter, position) => (
+                  <span className={start + position >= visibleLength ? 'typing-letter typing-letter-pending' : 'typing-letter'} key={position}>
+                    {letter}
+                  </span>
+                ))}
+              </span>
+            </span>
+          );
+        })}
+      </span>
+    </>
+  );
+}
+
+function RisingHeadline({ text, emphasis }: { text: string; emphasis?: string }) {
+  return (
+    <>
+      <span className="sr-only">{text}</span>
+      <span aria-hidden="true">
+        {text.split(' ').map((word, index) => (
+          <span key={index}>
+            {index > 0 && ' '}
+            <span className="headline-word" style={{ animationDelay: `${120 + index * 95}ms` }}>
+              {word === emphasis ? <em>{word}</em> : word}
+            </span>
+          </span>
+        ))}
+      </span>
+    </>
+  );
+}
+
+function WalletPreview() {
+  const preview = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    const video = preview.current;
+    if (!video) return;
+
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let inView = !('IntersectionObserver' in window);
+    const syncPlayback = () => {
+      if (inView && !motion.matches) {
+        void video.play().catch(() => {});
+      } else {
+        video.pause();
+      }
+    };
+    const observer = 'IntersectionObserver' in window
+      ? new IntersectionObserver(([entry]) => {
+          inView = entry.intersectionRatio >= 0.2;
+          syncPlayback();
+        }, { threshold: 0.2 })
+      : undefined;
+
+    observer?.observe(video);
+    motion.addEventListener('change', syncPlayback);
+    syncPlayback();
+    return () => {
+      observer?.disconnect();
+      motion.removeEventListener('change', syncPlayback);
+      video.pause();
+    };
+  }, []);
+
+  return (
+    <section className="hero-showcase" aria-label="Wallet profiler video preview" data-reveal="up">
+      <video
+        className="hero-preview"
+        ref={preview}
+        src="/wallet-profiler-preview.mp4"
+        poster="/wallet-profiler-preview.webp"
+        preload="none"
+        muted
+        loop
+        playsInline
+        aria-hidden="true"
+      />
+      <div className="showcase-message">
+        <h2><RisingHeadline text="Every Wallet Tells a Story." /></h2>
+      </div>
+    </section>
+  );
+}
 
 function ProcessCube({ phase }: { phase: number }) {
   const cube = (x: number, y: number, z: number, className = '') => {
@@ -84,15 +265,183 @@ function ProcessCube({ phase }: { phase: number }) {
   );
 }
 
+function ProcessStepList({ activeStep, onSelect }: { activeStep: number; onSelect: (step: number) => void }) {
+  const list = useRef<HTMLOListElement>(null);
+  const indicator = useRef<HTMLSpanElement>(null);
+  const previousStep = useRef(activeStep);
+  const animation = useRef<Animation | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    const rows = list.current;
+    const bar = indicator.current;
+    const row = rows?.children[activeStep];
+    if (!rows || !bar || !(row instanceof HTMLElement)) return;
+
+    const priorStep = previousStep.current;
+    previousStep.current = activeStep;
+    const position = () => ({ top: `${row.offsetTop}px`, height: `${row.offsetHeight}px` });
+    const move = () => {
+      const target = position();
+      if (bar.style.top === target.top && bar.style.height === target.height) return;
+
+      animation.current?.cancel();
+      Object.assign(bar.style, target);
+    };
+
+    const currentStyle = getComputedStyle(bar);
+    const start = { top: currentStyle.top, height: currentStyle.height, opacity: currentStyle.opacity };
+    move();
+
+    if (priorStep !== activeStep && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const end = { ...position(), opacity: 1 };
+      const wrapsToFirst = priorStep === processSteps.length - 1 && activeStep === 0;
+      animation.current = wrapsToFirst
+        ? bar.animate([start, { ...start, opacity: 0 }, { ...end, opacity: 0 }, end], { duration: 450, easing: 'ease-in-out' })
+        : bar.animate([start, end], { duration: 400, easing: 'ease-in-out' });
+    }
+
+    const resizeObserver = new ResizeObserver(move);
+    for (const step of rows.children) resizeObserver.observe(step);
+    return () => resizeObserver.disconnect();
+  }, [activeStep]);
+
+  return (
+    <div className="process-step-list" data-reveal="right">
+      <span className="process-step-indicator" ref={indicator} aria-hidden="true" />
+      <ol aria-label="Wallet analysis process" ref={list}>
+        {processSteps.map(({ icon: Icon, title, detail }, index) => (
+          <li className={activeStep === index ? 'is-active' : ''} key={title}>
+            <button type="button" aria-pressed={activeStep === index} onClick={() => onSelect(index)}>
+              <span className="step-icon"><Icon size={24} strokeWidth={1.8} aria-hidden="true" /></span>
+              <span><span className="step-title">{title}</span><span className="step-detail">{detail}</span></span>
+            </button>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+function LandingGlow() {
+  const glow = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const element = glow.current;
+    if (!element) return;
+
+    const motion = window.matchMedia('(prefers-reduced-motion: no-preference)');
+    const followPointer = (event: PointerEvent) => {
+      if (!motion.matches || event.pointerType !== 'mouse') return;
+      element.style.setProperty('--glow-x', `${event.clientX}px`);
+      element.style.setProperty('--glow-y', `${event.clientY}px`);
+    };
+
+    window.addEventListener('pointermove', followPointer, { passive: true });
+    return () => window.removeEventListener('pointermove', followPointer);
+  }, []);
+
+  return <div className="landing-glow" ref={glow} aria-hidden="true" />;
+}
+
 export default function Landing() {
+  const landingMain = useRef<HTMLElement>(null);
   const [address, setAddress] = useState('');
   const [error, setError] = useState('');
   const [activeStep, setActiveStep] = useState(0);
   useEffect(() => {
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    if (reducedMotion.matches) return;
-    const timer = window.setInterval(() => setActiveStep((current) => (current + 1) % processSteps.length), 5000);
-    return () => window.clearInterval(timer);
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let timer: number | undefined;
+    const scheduleNextStep = () => {
+      window.clearTimeout(timer);
+      if (!motion.matches) {
+        timer = window.setTimeout(() => setActiveStep((activeStep + 1) % processSteps.length), 5000);
+      }
+    };
+    scheduleNextStep();
+    motion.addEventListener('change', scheduleNextStep);
+    return () => {
+      window.clearTimeout(timer);
+      motion.removeEventListener('change', scheduleNextStep);
+    };
+  }, [activeStep]);
+  useEffect(() => {
+    const page = landingMain.current;
+    if (!page) return;
+
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const backdrop = page.querySelector<HTMLElement>('.hero-motion');
+    const revealSequences = page.querySelectorAll('[data-reveal="sequence"]');
+    if (!backdrop) return;
+    let observer: IntersectionObserver | undefined;
+    let sequenceObserver: IntersectionObserver | undefined;
+    let frame: number | undefined;
+    let previousOffset: number | undefined;
+
+    function syncParallax() {
+      frame = undefined;
+      const offset = Math.min(720, Math.max(0, window.scrollY));
+      if (offset === previousOffset) return;
+      previousOffset = offset;
+      backdrop?.style.setProperty('--hero-scroll', `${offset}px`);
+    }
+
+    function scheduleParallax() {
+      if (frame === undefined) frame = window.requestAnimationFrame(syncParallax);
+    }
+
+    function configureMotion() {
+      observer?.disconnect();
+      sequenceObserver?.disconnect();
+      window.removeEventListener('scroll', scheduleParallax);
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+      frame = undefined;
+      previousOffset = undefined;
+      if (motion.matches) {
+        backdrop?.style.removeProperty('--hero-scroll');
+        page?.querySelectorAll('[data-reveal-pending]').forEach((element) => element.removeAttribute('data-reveal-pending'));
+        return;
+      }
+      syncParallax();
+      window.addEventListener('scroll', scheduleParallax, { passive: true });
+      if (!('IntersectionObserver' in window)) return;
+      observer = new IntersectionObserver((entries, instance) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          entry.target.removeAttribute('data-reveal-pending');
+          entry.target.setAttribute('data-revealed', '');
+          instance.unobserve(entry.target);
+        }
+      }, { rootMargin: '0px 0px -28px 0px', threshold: 0.08 });
+      page?.querySelectorAll('[data-reveal]:not([data-reveal="sequence"]):not([data-revealed])').forEach((element) => {
+        const bounds = element.getBoundingClientRect();
+        if (bounds.bottom > 0 && bounds.top < window.innerHeight) return;
+        element.setAttribute('data-reveal-pending', '');
+        observer?.observe(element);
+      });
+
+      sequenceObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          entry.target.toggleAttribute('data-reveal-pending', !entry.isIntersecting);
+          entry.target.toggleAttribute('data-revealed', entry.isIntersecting);
+        }
+      });
+      revealSequences.forEach((sequence) => {
+        sequence.removeAttribute('data-revealed');
+        sequence.setAttribute('data-reveal-pending', '');
+        sequenceObserver?.observe(sequence);
+      });
+    }
+
+    configureMotion();
+    motion.addEventListener('change', configureMotion);
+    return () => {
+      motion.removeEventListener('change', configureMotion);
+      observer?.disconnect();
+      sequenceObserver?.disconnect();
+      window.removeEventListener('scroll', scheduleParallax);
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+      backdrop.style.removeProperty('--hero-scroll');
+    };
   }, []);
   function openProfile(event: React.SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -105,6 +454,7 @@ export default function Landing() {
   }
   return (
     <div className="landing refreshed-landing">
+      <LandingGlow />
       <header className="landing-header">
         <div className="landing-wrap landing-nav">
           <a href="/" className="brand" aria-label="OnChain home">
@@ -120,11 +470,16 @@ export default function Landing() {
           </nav>
         </div>
       </header>
-      <main>
+      <main ref={landingMain} className="landing-motion">
         <section className="landing-wrap landing-hero refreshed-hero">
+          <div className="hero-motion" aria-hidden="true" />
           <div className="hero-copy">
-            <h1>Analyze. Understand. <em>TRUST</em></h1>
-            <p>Explore available Ethereum wallet records with behavioral profiles, activity signals, and supporting evidence.</p>
+            <h1><RisingHeadline text="Analyze. Understand. TRUST" emphasis="TRUST" /></h1>
+            <p><TypedText
+              text="Explore available Ethereum wallet records with behavioral profiles, activity signals, and supporting evidence."
+              letterDelay={12}
+              startDelay={1180}
+            /></p>
             <form className="home-search" onSubmit={openProfile}>
               <div className="home-search-field">
                 <Search size={17} aria-hidden="true" />
@@ -142,34 +497,14 @@ export default function Landing() {
               {error && <p className="home-error" role="alert">{error}</p>}
             </form>
           </div>
-          <div className="hero-showcase" aria-label="Preview of the wallet profiler layout">
-            <div className="hero-preview" aria-hidden="true">
-              <div className="preview-top"><img src="/brand-logo.png" alt="" /><span>OnChain Wallet Profiler</span><i /></div>
-              <div className="preview-tabs"><span>Overview</span><span>Balances</span><span>Activity</span><span>Token movements</span><span>Fund flows</span></div>
-              <div className="preview-grid">
-                <div className="preview-profile"><span className="preview-donut" /><div><i /><i /><i /></div></div>
-                <div className="preview-metrics"><i /><i /><i /><i /></div>
-                <div className="preview-chart">{[18, 33, 22, 44, 29, 50, 36, 63, 42, 71, 56, 85, 64, 78, 52, 69].map((n, i) => <span key={i} style={{ height: `${n}%` }} />)}</div>
-                <div className="preview-heat">{Array.from({ length: 48 }, (_, i) => <span key={i} className={`heat level-${i % 6}`} />)}</div>
-              </div>
-            </div>
-            <div className="showcase-message">
-              <h2>Every Wallet Tells a Story.</h2>
-              <p>Read the transactions, inspect the profile rules, and see the evidence behind each decision.<br />Available data and missing inputs stay visible.</p>
-            </div>
-          </div>
+          <WalletPreview />
         </section>
-        <section className="landing-wrap landing-counts" aria-label="Profiler capabilities">
-          <div><strong>8</strong><span>Analysis views</span></div>
-          <div><strong>5</strong><span>Behavioral profiles</span></div>
-          <div><strong>6</strong><span>Activity signals</span></div>
-          <div><strong>Live</strong><span>Ethereum data</span></div>
-        </section>
+        <CapabilityCounts />
         <section className="landing-wrap landing-views" id="views">
           <div className="section-intro"><span>8 views. One wallet.</span><h2>Everything a wallet<br />did, in one place.</h2><p>Open any view and follow the records behind the result.</p></div>
-          <div className="view-grid">
-            {views.map(({ label, route, icon: Icon, title, text }) => (
-              <a className="view-card" key={route} href={`/profiler/${route}`}>
+          <div className="view-grid" data-reveal="sequence">
+            {views.map(({ label, route, icon: Icon, title, text }, index) => (
+              <a className="view-card" key={route} href={`/profiler/${route}`} style={{ animationDelay: `${(index % 4) * 110}ms` }}>
                 <div className="view-card-top"><Icon size={21} /><ArrowUpRight size={15} /></div>
                 <small>/{label.toLowerCase().replaceAll(' ', '-')}</small>
                 <h3>{title}</h3><p>{text}</p>
@@ -179,11 +514,11 @@ export default function Landing() {
         </section>
         <section className="landing-wrap landing-signals" id="signals">
           <div className="section-intro"><span>And much more</span><h2>Every signal, measured.</h2><p>Checks, scores and data points are shown when the supporting records are available.</p></div>
-          <div className="landing-signal-rows">
+          <div className="landing-signal-rows" data-reveal="sequence">
             {[signalCards.slice(0, 4), signalCards.slice(4, 7), signalCards.slice(7)].map((row, index) => (
               <div className={`landing-signal-row landing-signal-row-${index + 1}`} key={index}>
-                {row.map(({ icon: Icon, title, detail }) => (
-                  <article className="landing-signal-card" key={title}>
+                {row.map(({ icon: Icon, title, detail, delay }) => (
+                  <article className="landing-signal-card" key={title} style={{ animationDelay: `${delay}ms` }}>
                     <span className="landing-signal-icon"><Icon size={25} strokeWidth={1.8} aria-hidden="true" /></span>
                     <div><h3>{title}</h3><p>{detail}</p></div>
                   </article>
@@ -193,24 +528,22 @@ export default function Landing() {
           </div>
         </section>
         <section className="landing-wrap landing-steps" id="how-it-works">
-          <div className="steps-copy">
+          <div className="steps-copy" data-reveal="left">
             <div><span className="eyebrow">How it works</span><h2>From address to<br />evidence.</h2><p>Available records are gathered, checked and scored before the result is shown.</p></div>
             <ProcessCube phase={activeStep} />
           </div>
-          <ol aria-label="Wallet analysis process">
-            {processSteps.map(({ icon: Icon, title, detail }, index) => <li className={activeStep === index ? 'is-active' : ''} aria-current={activeStep === index ? 'step' : undefined} key={title}><span className="step-icon"><Icon size={24} strokeWidth={1.8} /></span><div><span className="step-number">Step 0{index + 1}</span><h3>{title}</h3><p>{detail}</p></div></li>)}
-          </ol>
+          <ProcessStepList activeStep={activeStep} onSelect={setActiveStep} />
         </section>
         <section className="landing-wrap landing-profiles" id="profiles">
           <div className="section-intro"><span>Behavioral profiles</span><h2>Five profiles. Defined rules.</h2><p>A profile is assigned only when its inputs can be verified. Missing inputs stay visible.</p></div>
           <div className="profile-card-grid">
-            {profiles.map(({ icon: Icon, title, detail }) => <article key={title}><span className="profile-card-icon"><Icon size={28} strokeWidth={1.7} /></span><div><h3>{title}</h3><p>{detail}</p></div></article>)}
+            {profiles.map(({ icon: Icon, title, detail }) => <article key={title} data-reveal="left"><span className="profile-card-icon"><Icon size={28} strokeWidth={1.7} /></span><div><h3>{title}</h3><p>{detail}</p></div></article>)}
           </div>
         </section>
         <section className="landing-wrap landing-risk" id="risk">
           <div className="section-intro"><span>Activity indicators</span><h2>An activity band, not a verdict.</h2><p>The score is the share of six behavioral signals detected. It is not a fraud, sanction, credit, or investment-risk rating.</p></div>
           <div className="risk-band-grid">
-            {riskBands.map((band) => <article className={`risk-band-card risk-band-card-${band.tone}`} key={band.name}><div className="risk-band-head"><i /><span>{band.range}</span></div><h3>{band.name}</h3><p>{band.detail}</p></article>)}
+            {riskBands.map((band) => <article className={`risk-band-card risk-band-card-${band.tone}`} key={band.name} data-reveal="up"><div className="risk-band-head"><i /><span>{band.range}</span></div><h3>{band.name}</h3><p>{band.detail}</p></article>)}
           </div>
         </section>
       </main>

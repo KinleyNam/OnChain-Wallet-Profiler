@@ -1,24 +1,27 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import { usd, type WalletData } from '@/lib/wallet-data';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { currentHoldings, hasBalanceSnapshot, usd, type RiskIndicators, type WalletData } from '@/lib/wallet-data';
 import {
   AnalysisApiError,
-  downloadWalletExport,
+  downloadWalletProfilePdf,
   loadWalletAnalysis,
+  setProfilerAccessToken,
 } from '@/lib/analysis-api';
-import { WalletLoading } from './wallet-loading';
-import { ActivitySummary, FlowOverview, MetricCards, MovementSummary, OverviewProfile, ProtocolOverview, RiskOverview } from './dashboard-views';
-import { ProfileTransactionProof } from './profile-transaction-proof';
+import { WalletLoading, WeeklyChartLoading } from './wallet-loading';
+import { ActivitySummary, formatCount, MetricCards, OverviewProfile } from './dashboard-views';
+import { RiskOverview } from './risk-overview';
+import { ProfileEvidence } from './profile-evidence';
+import { OverviewHeatmap, monthLabel } from './overview-heatmap';
 import type { ProfileResult } from '../server/analysis';
 import {
   BalancesPanel,
-  MovementPanel,
+  TokenMovementsPanel,
   FundFlows,
+  ProtocolUsagePanel,
   TransactionTable,
 } from './wallet-panels';
 import {
   Activity,
   ArrowRight,
-  ArrowUpRight,
   Check,
   Copy,
   Download,
@@ -53,6 +56,38 @@ const tabRoutes = {
   evidence: 'Profile-evidence',
 } as const;
 type TabId = keyof typeof tabRoutes;
+const profilerTabs = [
+  { value: 'overview', label: 'Overview', icon: BarChart3 },
+  { value: 'balances', label: 'Balances', icon: Wallet },
+  { value: 'activity', label: 'Activity', icon: Activity },
+  { value: 'movements', label: 'Token movements', icon: ArrowDownUp },
+  { value: 'flows', label: 'Fund flows', icon: Waves },
+  { value: 'protocols', label: 'Protocols used', icon: Layers3 },
+  { value: 'risk', label: 'Risk indicators', icon: ShieldCheck },
+  { value: 'evidence', label: 'Profile evidence', icon: BookOpen },
+] as const;
+
+function ProfilerHeader({ children }: { children?: ReactNode }) {
+  return (
+    <header className="topbar">
+      <div className="topbar-inner">
+        <div className="brand-group">
+          <a className="brand" href="/" aria-label="OnChain home">
+            <img className="brand-logo" src="/brand-logo.png" alt="" />
+            <span>OnChain Wallet Profiler</span>
+          </a>
+        </div>
+        {children}
+      </div>
+    </header>
+  );
+}
+
+const dayMs = 86_400_000;
+const weekMs = 7 * dayMs;
+const weekLabel = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const formatPnl = (value: number) => `${value > 0 ? '+' : value < 0 ? '−' : ''}${usd(Math.abs(value))}`;
+
 function tabFromPath(pathname = window.location.pathname): TabId {
   const segment = pathname.replace(/\/$/, '').split('/').at(-1)?.toLowerCase();
   return (
@@ -79,19 +114,27 @@ export default function Home() {
     [ruleVersion, setRuleVersion] = useState(''),
     [mappingVersion, setMappingVersion] = useState(''),
     [providerCutoff, setProviderCutoff] = useState<string | null>(null),
-    [serverIndicators, setServerIndicators] = useState<{ score: number; band: string; signals: Array<{ name: string; detected: boolean; value: string }> } | null>(null),
+    [serverIndicators, setServerIndicators] = useState<RiskIndicators | null>(null),
     [serviceError, setServiceError] = useState(''),
     [serviceErrorCode, setServiceErrorCode] = useState(''),
     [retry, setRetry] = useState(0),
     [modal, setModal] = useState<string | null>(null),
     [copied, setCopied] = useState(false),
+    [exporting, setExporting] = useState(false),
     [selectedProtocol, setSelectedProtocol] = useState<string | null>(null),
     [walletData, setWalletData] = useState<WalletData | null>(null);
   const transactionByHash = useMemo(
     () => new Map((walletData?.transactions ?? []).map((transaction) => [transaction.hash.toLowerCase(), transaction])),
     [walletData],
   );
-  const [monthSelection, setMonthSelection] = useState<{ analysisId: string; month: string } | null>(null);
+  const [activityMonth, setActivityMonth] = useState<{ analysisId: string; month: string } | null>(null);
+  const transactionPanel = useRef<HTMLElement>(null);
+  const [clock] = useState(Date.now);
+  useEffect(() => {
+    if (tab === 'activity' && activityMonth?.analysisId === analysisId) {
+      transactionPanel.current?.scrollIntoView({ block: 'start' });
+    }
+  }, [tab, analysisId, activityMonth]);
   function updateRoute(nextTab: TabId, mode: 'push' | 'replace' = 'push') {
     const nextUrl = new URL(window.location.href);
     nextUrl.pathname = `/profiler/${tabRoutes[nextTab]}`;
@@ -198,21 +241,42 @@ export default function Home() {
     setTab('overview');
     setSelectedProtocol(null);
   }
+  const searchForm = (
+    <form className="search-form" onSubmit={(event) => { event.preventDefault(); analyze(); }}>
+      <label className="profile-query-input">
+        <Search size={17} aria-hidden="true" />
+        <input
+          aria-label="Ethereum wallet address"
+          placeholder="0x… paste any Ethereum wallet address"
+          value={input}
+          onChange={(event) => setInput(event.target.value)}
+          spellCheck={false}
+        />
+      </label>
+      <button className="primary" type="submit">Analyze <ArrowRight size={16} /></button>
+    </form>
+  );
+  const tabsList = (
+    <TabsList variant="line" className="main-tabs">
+      {profilerTabs.map(({ value, label, icon: Icon }) => (
+        <TabsTrigger value={value} key={value}><Icon size={15} /> {label}</TabsTrigger>
+      ))}
+    </TabsList>
+  );
+  function selectTab(value: string) {
+    const nextTab = value as TabId;
+    if (nextTab !== tab) updateRoute(nextTab);
+  }
   if (!walletData || !ready || !serverProfiles || !serverIndicators) {
     const isIdle = !address && !serviceError;
     return (
-      <div className={`app-shell${isIdle ? ' profiler-idle-shell' : ''}`}>
+      <div className={`app-shell ${isIdle ? 'profiler-idle-shell' : 'profiler-results'}`}>
         <main className="workspace">
-          <header className="topbar">
-            <div className="topbar-inner">
-              <div className="brand-group">
-                <a className="brand" href="/" aria-label="OnChain home">
-                  <img className="brand-logo" src="/brand-logo.png" alt="" />
-                  <span>OnChain Wallet Profiler</span>
-                </a>
-              </div>
-            </div>
-          </header>
+          <ProfilerHeader>
+            {!isIdle && (
+              <button className="primary profile-export" type="button" disabled><Download size={15} /> Export Profile</button>
+            )}
+          </ProfilerHeader>
           <div className={`page${isIdle ? ' profiler-idle-page' : ''}`}>
             {isIdle ? <>
               <div className="profiler-idle-controls">
@@ -236,25 +300,53 @@ export default function Home() {
               </section>
               <footer className="footer profiler-idle-footer">
                 <span>OnchainWalletProfiler</span>
-                <span>Powered by Nansen AI</span>
                 <span>© {new Date().getFullYear()}</span>
               </footer>
             </> : <>
-              <div className="page-title"><h1>Wallet profiler</h1><p>Understand a wallet through its behavior.</p></div>
-              <form className="search-form" onSubmit={(event) => { event.preventDefault(); analyze(); }}>
-                <Search size={20} />
-                <input aria-label="Ethereum wallet address" value={input} onChange={(event) => setInput(event.target.value)} placeholder="Enter an Ethereum wallet address (0x…)" spellCheck={false} />
-                <span className="lifetime-scope">Full lifetime</span>
-                <button className="primary" type="submit">Analyze wallet <ArrowRight size={17} /></button>
-              </form>
+              <div className="dashboard-query-row">
+                <div className="wallet-heading">
+                  <div>
+                    <div className="wallet-title">
+                      <h1>{address}</h1>
+                      <button type="button" aria-label="Copy wallet address" disabled><Copy size={15} /></button>
+                    </div>
+                    <div className="dashboard-chips">
+                      {serviceError
+                        ? <span className="dashboard-chip">Analysis unavailable</span>
+                        : <output className="dashboard-chip"><span className="loading-spinner" aria-hidden="true" /> Loading analysis</output>}
+                    </div>
+                  </div>
+                </div>
+                {searchForm}
+              </div>
               {error && <p className="error" role="alert">{error}</p>}
               {serviceError ? <div role="alert" className="loading-error">
                 <h2>{serviceErrorCode === 'SMART_CONTRACT_ADDRESS' ? 'Smart contract detected' : 'Analysis unavailable'}</h2>
                 <p>{serviceError}</p>
-                {serviceErrorCode !== 'SMART_CONTRACT_ADDRESS' && (
+                {serviceErrorCode === 'ACCESS_TOKEN_REQUIRED' ? (
+                  <form className="ledger-toolbar" onSubmit={(event) => {
+                    event.preventDefault();
+                    const token = new FormData(event.currentTarget).get('accessToken');
+                    if (typeof token !== 'string' || !token.trim()) return;
+                    setProfilerAccessToken(token);
+                    setServiceError('');
+                    setServiceErrorCode('');
+                    setRetry((value) => value + 1);
+                  }}>
+                    <input className="ledger-search" aria-label="Profiler access token" type="password" name="accessToken" autoComplete="off" required />
+                    <button className="secondary" type="submit">Continue</button>
+                  </form>
+                ) : serviceErrorCode !== 'SMART_CONTRACT_ADDRESS' && (
                   <button className="secondary" type="button" onClick={() => { setServiceError(''); setServiceErrorCode(''); setRetry((value) => value + 1); }}>Try again</button>
                 )}
-              </div> : <WalletLoading tab={tab} />}
+              </div> : (
+                <Tabs id="wallet-details" value={tab} onValueChange={selectTab}>
+                  {tabsList}
+                  <TabsContent value={tab} className={tab === 'overview' ? 'profiler-overview' : tab === 'activity' ? 'activity-view' : undefined} aria-busy="true">
+                    <WalletLoading section={profilerTabs.find(({ value }) => value === tab)?.label ?? 'Overview'} />
+                  </TabsContent>
+                </Tabs>
+              )}
             </>}
           </div>
         </main>
@@ -274,227 +366,88 @@ export default function Home() {
   const firstObserved = walletData.firstActivity
     ? new Date(walletData.firstActivity).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
     : null;
-  const observedDays = walletData.firstActivity
-    ? Math.max(1, Math.floor((asOf - Date.parse(walletData.firstActivity)) / 86_400_000) + 1)
-    : 0;
   const chartStart = walletData.firstActivity
     ? Math.max(0, Math.floor((Date.parse(walletData.firstActivity.slice(0, 10) + 'T00:00:00Z') - startDay) / 86_400_000))
     : 0;
-  const activityCutoff = Math.min(asOf, Date.now());
+  const activityCutoff = Math.min(asOf, clock);
   const chartDays = Math.min(days, daily.length, Math.max(0, Math.floor((activityCutoff - startDay) / 86_400_000) + 1));
-  const monthlyCounts = new Map<string, number>();
-  for (let index = 0; index < chartDays; index++) {
-    if (!daily[index]) continue;
-    const month = new Date(startDay + index * 86_400_000).toISOString().slice(0, 7);
-    monthlyCounts.set(month, (monthlyCounts.get(month) ?? 0) + daily[index]);
-  }
-  const lastYear = new Date(activityCutoff).getUTCFullYear();
-  const firstYear = Math.min(lastYear, new Date(walletData.firstActivity ?? activityCutoff).getUTCFullYear());
-  const heatYears = Array.from({ length: lastYear - firstYear + 1 }, (_, index) => firstYear + index);
-  const busiestMonth = Math.max(0, ...monthlyCounts.values());
+  const heatStart = Math.min(chartStart, Math.max(0, chartDays - 1));
+  const monthlyActivity = new Map<string, number>();
+  const observedHeatDays = Array.from({ length: chartDays - heatStart }, (_, offset) => {
+    const index = heatStart + offset;
+    const date = new Date(startDay + index * dayMs).toISOString().slice(0, 10);
+    const month = date.slice(0, 7);
+    const count = daily[index] ?? 0;
+    monthlyActivity.set(month, (monthlyActivity.get(month) ?? 0) + count);
+    return { date, count };
+  });
   const identifiedProtocolShare = protocols
     .filter((p) => !['Unknown', 'No protocol'].includes(p.name))
     .reduce((sum, p) => sum + p.share, 0);
-  const namedProtocols = protocols.filter(
-    (protocol) =>
-      protocol.count > 0 &&
-      !['Unknown', 'No protocol'].includes(protocol.name),
-  );
-  const directTransfers = protocols.find(
-    (protocol) => protocol.name === 'No protocol' && protocol.count > 0,
-  );
-  const unattributed = protocols.find(
-    (protocol) => protocol.name === 'Unknown' && protocol.count > 0,
-  );
   const profileResults = serverProfiles;
-  const assignedProfiles = profileResults.filter((profile) => profile.assigned).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
   const classification = serverPrimary;
   const riskScore = serverIndicators.score;
   const riskBand = serverIndicators.band;
   const riskSignals = serverIndicators.signals;
-  const selectedMonth = monthSelection?.analysisId === analysisId ? monthSelection.month : null;
-  const monthlyTransactions = selectedMonth
-    ? walletData.transactions.filter((transaction) => transaction.timestamp.startsWith(selectedMonth))
-    : walletData.transactions;
+  const selectedMonth = activityMonth?.analysisId === analysisId ? activityMonth.month : undefined;
+  const monthStart = selectedMonth ? new Date(`${selectedMonth}-01T00:00:00Z`) : null;
+  const monthEnd = monthStart ? new Date(monthStart).setUTCMonth(monthStart.getUTCMonth() + 1) : undefined;
+  const activityTransactions = monthStart && monthEnd !== undefined ? walletData.transactions.filter((transaction) => {
+    const time = Date.parse(transaction.timestamp);
+    return time >= monthStart.getTime() && time < monthEnd;
+  }) : walletData.transactions;
   const recentStart = Math.min(chartDays, Math.max(chartStart, chartDays - 26 * 7));
   const chart = Array.from({ length: Math.ceil((chartDays - recentStart) / 7) }, (_, i) => {
     const start = recentStart + i * 7;
     const end = Math.min(start + 7, chartDays);
     return {
-      day: dateForIndex(start),
+      day: weekLabel.format(startDay + start * dayMs),
       range: `${dateForIndex(start)} – ${dateForIndex(end - 1)}`,
       transactions: daily.slice(start, end).reduce((a, b) => a + b, 0),
+      volumeUsd: null as number | null,
     };
   });
+  const weeklyStart = startDay + recentStart * dayMs;
+  for (const transaction of walletData.transactions) {
+    const time = Date.parse(transaction.timestamp);
+    const point = chart[Math.floor((time - weeklyStart) / weekMs)];
+    if (!point || time > activityCutoff || transaction.successful === false || transaction.valueAvailable === false
+      || !Number.isFinite(transaction.value) || transaction.value <= 0) continue;
+    point.volumeUsd = (point.volumeUsd ?? 0) + transaction.value;
+  }
   const pnl = walletData.tradePerformance?.realizedPnlUsd;
   const hasPnl = typeof pnl === 'number' && Number.isFinite(pnl);
-  async function exportCard() {
+  const tradePerformance = walletData.tradePerformance;
+  const verifiedCount = walletData.transactions.filter((transaction) => transaction.successful === true).length;
+  async function exportProfile() {
+    setExporting(true);
     try {
-      const blob = await downloadWalletExport(analysisId);
+      const blob = await downloadWalletProfilePdf(analysisId);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'onchain-wallet-profile.json';
+      a.download = 'onchain-wallet-profile.pdf';
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not export this profile.');
+    } finally {
+      setExporting(false);
     }
   }
-  const protocolPanel = (
-    <section className="panel protocols">
-      <div className="panel-heading">
-        <div>
-          <h2>Protocols used</h2>
-          <p>Named transactions across available lifetime history. Select a protocol to inspect them.</p>
-        </div>
-      </div>
-      {namedProtocols.length ? (
-        <>
-          <div className="stackbar">
-            {namedProtocols.map((p) => (
-            <span
-              key={p.name}
-              style={{ width: p.share + '%', background: p.color }}
-            />
-            ))}
-          </div>
-          {namedProtocols.map((p) => (
-            <button className="protocol-row" key={p.name} onClick={() => setSelectedProtocol(p.name)}>
-            <span
-              className="protocol-icon"
-              style={{ color: p.color, background: p.color + '18' }}
-            >
-              {p.letter}
-            </span>
-            <span className="protocol-name">
-              <b>{p.name}</b>
-              <small>{p.type}</small>
-            </span>
-            <span>
-              <b>{p.share.toFixed(1)}%</b>
-              <small>{p.count.toLocaleString()} transactions</small>
-            </span>
-            <ArrowUpRight size={14} />
-            </button>
-          ))}
-        </>
-      ) : (
-        <div className="protocol-empty">
-          <b>No named protocol transactions detected</b>
-          <p>The available transactions do not identify a protocol.</p>
-        </div>
-      )}
-      {(directTransfers || unattributed) && (
-        <div className="protocol-context">
-          <span>Other wallet activity</span>
-          {directTransfers && (
-            <button type="button" onClick={() => setSelectedProtocol('No protocol')}>
-              <span><b>Direct transfers</b><small>Wallet-to-wallet activity</small></span>
-              <strong>{directTransfers.count.toLocaleString()}</strong>
-            </button>
-          )}
-          {unattributed && (
-            <button type="button" onClick={() => setSelectedProtocol('Unknown')}>
-              <span><b>Unattributed</b><small>Protocol could not be verified</small></span>
-              <strong>{unattributed.count.toLocaleString()}</strong>
-            </button>
-          )}
-        </div>
-      )}
-    </section>
-  );
-  const heatmap = (
-    <section className="panel heat-panel">
-      <div className="panel-heading">
-        <div>
-          <h2>Activity heatmap</h2>
-          <p>
-            {active.toLocaleString()} active days across available history
-          </p>
-        </div>
-        <span className="subtle">Monthly transactions</span>
-      </div>
-      <div className="heat-scroll lifetime-heat-scroll">
-        <div className="lifetime-heatmap">
-          <span className="heat-year-heading">Year</span>
-          {['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((month) =>
-            <span className="heat-month-heading" key={month}>{month}</span>
-          )}
-          {heatYears.flatMap((year) => [
-            <span className="heat-year" key={`year-${year}`}>{year}</span>,
-            ...Array.from({ length: 12 }, (_, index) => {
-              const month = `${year}-${String(index + 1).padStart(2, '0')}`;
-              const value = monthlyCounts.get(month) ?? 0;
-              const outsideWalletHistory = (year === firstYear && index + 1 < new Date(walletData.firstActivity ?? asOf).getUTCMonth() + 1)
-                || Date.UTC(year, index, 1) > activityCutoff;
-              const level = value && busiestMonth ? Math.max(1, Math.ceil((value / busiestMonth) * 5)) : 0;
-              const label = new Date(Date.UTC(year, index, 1)).toLocaleDateString('en-US', {
-                month: 'long', year: 'numeric', timeZone: 'UTC',
-              });
-              return <button
-                type="button"
-                key={month}
-                disabled={outsideWalletHistory}
-                className={`heat level-${outsideWalletHistory ? 0 : level}`}
-                aria-label={outsideWalletHistory ? `${label}: outside available history` : `${label}: ${value.toLocaleString()} transactions`}
-                title={outsideWalletHistory ? `${label}: outside available history` : `${label}: ${value.toLocaleString()} transactions`}
-                aria-pressed={selectedMonth === month}
-                onClick={() => {
-                  setMonthSelection({ analysisId, month });
-                  if (tab !== 'activity') updateRoute('activity');
-                }}
-              />;
-            }),
-          ])}
-        </div>
-      </div>
-      <div className="heat-footer">
-        <span>{firstObserved ?? 'No observed transactions'}</span>
-        <span>{endDate}</span>
-        <div>
-          0 transactions{' '}
-          {[0, 1, 2, 3, 4, 5].map((n) => (
-            <i key={n} className={'heat level-' + n} />
-          ))}{' '}
-          {busiestMonth.toLocaleString()} transactions
-        </div>
-      </div>
-    </section>
-  );
   const activityChart = (
-    <Suspense
-      fallback={
-        <section className="panel activity-panel" aria-busy="true">
-          <div className="panel-heading">
-            <div>
-              <h2>Transaction activity</h2>
-              <p>Preparing chart…</p>
-            </div>
-          </div>
-          <div className="chart" />
-        </section>
-      }
-    >
-      <ActivityChart data={chart} timeframe={chart.length ? `${chart[0].day} – ${dateForIndex(chartDays - 1)}` : 'No available activity dates'} />
+    <Suspense fallback={<WeeklyChartLoading />}>
+      <ActivityChart data={chart} />
     </Suspense>
   );
   return (
-    <div className="app-shell">
+    <div className="app-shell profiler-results">
       <main className="workspace">
-        <header className="topbar">
-          <div className="topbar-inner">
-            <div className="brand-group">
-              <a className="brand" href="/" aria-label="OnChain home">
-                <img className="brand-logo" src="/brand-logo.png" alt="" />
-                <span>OnChain Wallet Profiler</span>
-              </a>
-            </div>
-            <button className="secondary export" onClick={exportCard}>
-              <Download size={16} /> Export profile
-            </button>
-          </div>
-        </header>
+        <ProfilerHeader>
+          <button className="primary profile-export" type="button" disabled={exporting} onClick={exportProfile}>
+            <Download size={15} aria-hidden="true" /> {exporting ? 'Exporting PDF…' : 'Export Profile'}
+          </button>
+        </ProfilerHeader>
         <div className="page">
           <div className="page-title">
             <div>
@@ -506,10 +459,7 @@ export default function Home() {
           <div className="wallet-heading">
             <div>
               <div className="wallet-title">
-                <span className="network-label">Ethereum</span>
-                <h2>
-                  {address.slice(0, 6)}…{address.slice(-4)}
-                </h2>
+                <h1 title={firstObserved ? `Available history: ${firstObserved} – ${endDate}` : 'No activity observed'}>{address}</h1>
                 <button
                   aria-label="Copy wallet address"
                   onClick={async () => {
@@ -525,30 +475,15 @@ export default function Home() {
                   {copied ? <Check size={15} /> : <Copy size={15} />}
                 </button>
               </div>
-              <p>Available history: {firstObserved ?? dateForIndex(0)} – {endDate}</p>
+              <div className="dashboard-chips">
+                <button type="button" className={`dashboard-chip risk-tone-${riskBand.toLowerCase()}`} onClick={() => updateRoute('risk')}>
+                  <span className="profile-risk-dot" /> {riskBand} risk
+                </button>
+                <button type="button" className="dashboard-chip profile-primary-chip" onClick={() => updateRoute('evidence')}>{classification}</button>
+              </div>
             </div>
           </div>
-          <form
-            className="search-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              analyze();
-            }}
-          >
-            <Search size={20} />
-            <input
-              aria-label="Ethereum wallet address"
-              placeholder="Enter an Ethereum wallet address (0x…)"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              spellCheck={false}
-            />
-            <span className="lifetime-scope">Full lifetime</span>
-            <button className="primary" type="submit">
-              Analyze wallet
-              <ArrowRight size={17} />
-            </button>
-          </form>
+          {searchForm}
           </div>
           {error && (
             <p className="error" role="alert">
@@ -565,35 +500,21 @@ export default function Home() {
           <Tabs
             id="wallet-details"
             value={tab}
-            onValueChange={(v) => {
-              const nextTab = v as TabId;
-              if (nextTab !== tab) updateRoute(nextTab);
-            }}
+            onValueChange={selectTab}
           >
-            <TabsList variant="line" className="main-tabs">
-              <TabsTrigger value="overview"><BarChart3 size={15} /> Overview</TabsTrigger>
-              <TabsTrigger value="balances"><Wallet size={15} /> Balances</TabsTrigger>
-              <TabsTrigger value="activity"><Activity size={15} /> Activity</TabsTrigger>
-              <TabsTrigger value="movements"><ArrowDownUp size={15} /> Token movements</TabsTrigger>
-              <TabsTrigger value="flows"><Waves size={15} /> Fund flows</TabsTrigger>
-              <TabsTrigger value="protocols"><Layers3 size={15} /> Protocols used</TabsTrigger>
-              <TabsTrigger value="risk"><ShieldCheck size={15} /> Risk indicators</TabsTrigger>
-              <TabsTrigger value="evidence"><BookOpen size={15} /> Profile evidence</TabsTrigger>
-            </TabsList>
-            <TabsContent value="overview">
+            {tabsList}
+            <TabsContent value="overview" className="profiler-overview overview-results">
               <div className="design-overview-top">
-                <OverviewProfile profiles={profileResults} primary={classification} />
+                <OverviewProfile profiles={profileResults} onEvidence={() => updateRoute('evidence')} />
                 <div className="design-overview-side">
                   <MetricCards items={[
-                    { label: 'Total balance', value: usd(walletData.totalBalance), note: 'Current Ethereum assets' },
-                    { label: 'Transactions', value: count.toLocaleString(), note: 'Available lifetime history' },
-                    { label: 'Active days', value: active.toLocaleString(), note: `${observedDays} observed days` },
-                    { label: 'Activity indicator', value: `${riskScore}/100`, note: riskBand, tone: `risk-tone-${riskBand.toLowerCase()}` },
+                    { label: 'Total balance', value: hasBalanceSnapshot(walletData) ? { amount: walletData.totalBalance, format: usd } : 'Unavailable', note: hasBalanceSnapshot(walletData) ? `${currentHoldings(walletData).length.toLocaleString()} assets held` : 'Current Ethereum assets' },
+                    { label: 'Transactions', value: { amount: count, format: formatCount }, note: `${verifiedCount.toLocaleString()} confirmed successful` },
                     {
                       label: 'Realized P&L',
-                      value: hasPnl ? `${pnl > 0 ? '+' : pnl < 0 ? '−' : ''}${usd(Math.abs(pnl))}` : 'Unavailable',
+                      value: hasPnl ? { amount: pnl, format: formatPnl } : 'Unavailable',
                       tone: hasPnl ? (pnl > 0 ? 'positive' : pnl < 0 ? 'negative' : undefined) : undefined,
-                      note: hasPnl ? 'Provider-reported trading results' : 'No trading results supplied',
+                      note: tradePerformance?.tradedTimes == null ? 'Provider-reported trading results' : `${tradePerformance.tradedTimes.toLocaleString()} recorded trades`,
                     },
                   ]} />
                 </div>
@@ -602,146 +523,118 @@ export default function Home() {
                 <div className="left-col">{activityChart}</div>
                 <div className="right-col overview-activity-side">
                   <MetricCards items={[
-                    { label: 'Transaction frequency', value: (count / Math.max(1, observedDays)).toFixed(1), note: 'Per observed day' },
-                    { label: 'Counterparties', value: walletData.counterparties.toLocaleString(), note: 'Distinct addresses' },
+                    { label: 'Activity signals detected', value: { amount: riskSignals.filter((signal) => signal.detected).length, format: (value) => `${Math.round(value)} / ${riskSignals.length}` }, tone: 'overview-lavender' },
+                    { label: 'Behavioral risk score', value: { amount: riskScore, format: (value) => `${Math.round(value)}/100` }, tone: 'overview-lavender' },
                   ]} />
-                  <div className="design-card overview-context">The profile and activity figures use available verified records. Open Profile evidence to see missing inputs and matched rules.</div>
+                  <div className={`design-card overview-context risk-tone-${riskBand.toLowerCase()}`}>
+                    <button type="button" className="dashboard-chip" onClick={() => updateRoute('risk')}><span className="profile-risk-dot" /> {riskBand} risk</button>
+                    <p>This band summarizes observed activity signals.</p>
+                  </div>
                 </div>
               </div>
-              {heatmap}
+              <OverviewHeatmap
+                key={analysisId}
+                monthlyActivity={monthlyActivity}
+                dailyActivity={observedHeatDays}
+                onViewActivity={(month) => {
+                  setActivityMonth({ analysisId, month });
+                  updateRoute('activity');
+                }}
+              />
             </TabsContent>
-            <TabsContent value="activity">
+            <TabsContent value="activity" className="activity-view animated-dashboard">
               <ActivitySummary data={walletData} activeDays={active} />
-              <section className="panel transaction-panel">
-                <div className="panel-heading">
-                  <div>
-                    <h2>Transaction history</h2>
-                    <p>
-                      Open a transaction for its token transfers, or select a
-                      protocol.
-                    </p>
-                  </div>
-                </div>
-                {selectedMonth && <div className="ledger-toolbar">
-                  <span>Showing {new Date(`${selectedMonth}-01T00:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })} (UTC)</span>
-                  <button type="button" className="secondary" onClick={() => setMonthSelection(null)}>Clear month</button>
-                </div>}
+              <section className="panel transaction-panel" ref={transactionPanel}>
                 <TransactionTable
-                  key={address + walletData.asOf + (selectedMonth ?? '')}
-                  transactions={monthlyTransactions}
+                  key={`${analysisId}-${selectedMonth ?? 'all'}`}
+                  transactions={activityTransactions}
                   onProtocol={setSelectedProtocol}
+                  activityLayout
+                  monthFilter={selectedMonth ? { label: monthLabel(selectedMonth), clear: () => setActivityMonth(null) } : undefined}
                 />
               </section>
-              {heatmap}
+              <OverviewHeatmap
+                key={analysisId}
+                monthlyActivity={monthlyActivity}
+                dailyActivity={observedHeatDays}
+                initialMonth={selectedMonth}
+                activityLabel="View transactions"
+                onViewActivity={(month) => setActivityMonth({ analysisId, month })}
+              />
             </TabsContent>
-            <TabsContent value="balances">
+            <TabsContent value="balances" className="animated-dashboard">
               <BalancesPanel key={address + walletData.asOf} data={walletData} />
             </TabsContent>
-            <TabsContent value="movements">
-              <MovementSummary data={walletData} />
-              <MovementPanel
-                key={address + walletData.asOf}
-                movements={walletData.movements}
-              />
-              <MovementSummary data={walletData} section="totals" />
+            <TabsContent value="movements" className="animated-dashboard">
+              <TokenMovementsPanel key={address + walletData.asOf} data={walletData} />
             </TabsContent>
-            <TabsContent value="flows">
-              <FlowOverview data={walletData} />
+            <TabsContent value="flows" className="animated-dashboard">
               <FundFlows key={address + walletData.asOf} data={walletData} />
             </TabsContent>
-            <TabsContent value="protocols">
-              <ProtocolOverview protocols={protocols} data={walletData} />
-              {protocolPanel}
+            <TabsContent value="protocols" className="animated-dashboard">
+              <ProtocolUsagePanel key={address + walletData.asOf} data={walletData} onProtocol={setSelectedProtocol} />
             </TabsContent>
-            <TabsContent value="risk">
-              <RiskOverview score={riskScore} band={riskBand} signals={riskSignals} />
+            <TabsContent value="risk" className="animated-dashboard">
+              <RiskOverview data={walletData} indicators={serverIndicators} />
             </TabsContent>
-            <TabsContent value="evidence">
-              <MetricCards items={[
-                { label: 'Profiles assessed', value: `${profileResults.filter((profile) => profile.status !== 'NOT_ASSESSED').length} / ${profileResults.length}` },
-                { label: 'Profiles assigned', value: assignedProfiles.length.toLocaleString() },
-                { label: 'Signals triggered', value: `${riskSignals.filter((signal) => signal.detected).length} / ${riskSignals.length}` },
-                { label: 'Records processed', value: count.toLocaleString() },
-              ]} />
-              <section className="panel rule-results figma-evidence-list">
-                <div className="panel-heading">
-                  <div>
-                    <h2>Profile evidence</h2>
-                    <p>Independent decisions under {ruleVersion} · {mappingVersion}. Expand related transactions beneath each result when available.</p>
-                  </div>
-                </div>
-                {profileResults.map((profile) => {
-                  return (
-                    <div className="rule-result" key={profile.name}>
-                      <div>
-                        <b>{profile.name}</b>
-                        <p>{profile.evidence}</p>
-                        {!!profile.matchedRules.length && <p>Matched rules: {profile.matchedRules.map((rule) => `${rule.id} +${rule.points}`).join(', ')}</p>}
-                        <ProfileTransactionProof profile={profile} transactionByHash={transactionByHash} />
-                      </div>
-                      <span>
-                        {profile.status === 'NOT_ASSESSED' ? 'Not enough data' :
-                          profile.status === 'ASSIGNED' ? `${profile.score === null ? (profile.reason === 'new' ? 'New wallet' : 'Dormant wallet') : `${profile.score}/100`} · Assigned` :
-                            `${profile.score === null ? 'Condition not met' : `${profile.score}/100`} · Not assigned`}
-                      </span>
+            <TabsContent value="evidence" className="animated-dashboard">
+              <ProfileEvidence profiles={profileResults} indicators={serverIndicators} transactionByHash={transactionByHash} ruleVersion={ruleVersion} />
+              <details className="evidence-about">
+                <summary>Data coverage and methodology</summary>
+                <section className="panel data-provenance">
+                  <div className="panel-heading">
+                    <div>
+                      <h2>Data coverage and provenance</h2>
+                      <p>What was available for this analysis</p>
                     </div>
-                  );
-                })}
-              </section>
-              <section className="panel data-provenance">
-                <div className="panel-heading">
-                  <div>
-                    <h2>Data coverage and provenance</h2>
-                    <p>What was available for this analysis</p>
                   </div>
-                </div>
-                <dl>
-                  <div><dt>Sources</dt><dd>{dataSource}</dd></div>
-                  <div><dt>Mapping version</dt><dd>{mappingVersion}</dd></div>
-                  <div><dt>Analysis scope</dt><dd>Full lifetime · available records from {firstObserved ?? dateForIndex(0)} to {endDate}</dd></div>
-                  <div><dt>Profile assessability</dt><dd>{profileResults.filter((profile) => profile.status !== 'NOT_ASSESSED').length} of {profileResults.length} assessed</dd></div>
-                  <div><dt>Processed records</dt><dd>{count.toLocaleString()} transactions</dd></div>
-                  <div><dt>Protocol attribution</dt><dd>{identifiedProtocolShare.toFixed(1)}% identified</dd></div>
-                  <div><dt>Balance snapshots (last 90 days)</dt><dd>{walletData.enrichmentCoverage.historicalBalances ? `${walletData.historicalBalances.length.toLocaleString()} records` : 'Unavailable'}</dd></div>
-                  <div><dt>Dedicated counterparties</dt><dd>{walletData.enrichmentCoverage.counterparties ? `${walletData.flows.length.toLocaleString()} returned` : 'Unavailable'}</dd></div>
-                  <div><dt>Trade performance</dt><dd>{walletData.enrichmentCoverage.tradePerformance ? 'Available' : 'Unavailable'}</dd></div>
-                  <div><dt>Analysis cutoff</dt><dd>{new Date(asOf).toLocaleString('en-US', { timeZone: 'UTC' })} UTC</dd></div>
-                  <div><dt>Provider cutoff</dt><dd>{providerCutoff ? `${new Date(providerCutoff).toLocaleString('en-US', { timeZone: 'UTC' })} UTC` : 'Not reported'}</dd></div>
-                </dl>
-                <div className="provenance">
-                  <Info size={18} /> Provider pages are retrieved before a profile is saved. If one provider is unavailable, another configured source may complete the analysis. Profiles without sufficient evidence remain unassessed.
-                </div>
-              </section>
-              <section className="panel methodology">
-                <h2>How to read this profile</h2>
-                <div className="detail-grid">
-                  <div>
-                    <h3>Behavioral profiles</h3>
-                    <p>
-                      Active Trader, Long-Term Holder, DeFi Participant,
-                      Staking Participant, and Dormant or New Wallet
-                      are assessed independently. A
-                      wallet may match several profiles. Read every result with
-                      its decision status, score where assessable, and supporting evidence.
-                    </p>
+                  <dl>
+                    <div><dt>Sources</dt><dd>{dataSource}</dd></div>
+                    <div><dt>Mapping version</dt><dd>{mappingVersion}</dd></div>
+                    <div><dt>Analysis scope</dt><dd>Full lifetime · available records from {firstObserved ?? dateForIndex(0)} to {endDate}</dd></div>
+                    <div><dt>Profile assessability</dt><dd>{profileResults.filter((profile) => profile.status !== 'NOT_ASSESSED').length} of {profileResults.length} assessed</dd></div>
+                    <div><dt>Processed records</dt><dd>{count.toLocaleString()} transactions</dd></div>
+                    <div><dt>Protocol attribution</dt><dd>{identifiedProtocolShare.toFixed(1)}% identified</dd></div>
+                    <div><dt>Balance snapshots (last 90 days)</dt><dd>{walletData.enrichmentCoverage.historicalBalances ? `${walletData.historicalBalances.length.toLocaleString()} records` : 'Unavailable'}</dd></div>
+                    <div><dt>Dedicated counterparties</dt><dd>{walletData.enrichmentCoverage.counterparties ? `${walletData.flows.length.toLocaleString()} returned` : 'Unavailable'}</dd></div>
+                    <div><dt>Trade performance</dt><dd>{walletData.enrichmentCoverage.tradePerformance ? 'Available' : 'Unavailable'}</dd></div>
+                    <div><dt>Analysis cutoff</dt><dd>{new Date(asOf).toLocaleString('en-US', { timeZone: 'UTC' })} UTC</dd></div>
+                    <div><dt>Provider cutoff</dt><dd>{providerCutoff ? `${new Date(providerCutoff).toLocaleString('en-US', { timeZone: 'UTC' })} UTC` : 'Not reported'}</dd></div>
+                  </dl>
+                  <div className="provenance">
+                    <Info size={18} /> Provider pages are retrieved before a profile is saved. If one provider is unavailable, another configured source may complete the analysis. Profiles without sufficient evidence remain unassessed.
                   </div>
-                  <div>
-                    <h3>Behavioral anomaly score</h3>
-                    <p>
-                      Read this activity indicator alongside the supporting
-                      evidence and available history. It is not a fraud,
-                      sanction, credit, security or investment-risk rating.
-                    </p>
+                </section>
+                <section className="panel methodology">
+                  <h2>How to read this profile</h2>
+                  <div className="detail-grid">
+                    <div>
+                      <h3>Behavioral profiles</h3>
+                      <p>
+                        Active Trader, Long-Term Holder, DeFi Participant,
+                        Staking Participant, and Dormant or New Wallet
+                        are assessed independently. A
+                        wallet may match several profiles. Read every result with
+                        its decision status, score where assessable, and supporting evidence.
+                      </p>
+                    </div>
+                    <div>
+                      <h3>Behavioral anomaly score</h3>
+                      <p>
+                        Read this activity indicator alongside the supporting
+                        evidence and available history. It is not a fraud,
+                        sanction, credit, security or investment-risk rating.
+                      </p>
+                    </div>
                   </div>
-                </div>
-              </section>
+                </section>
+              </details>
             </TabsContent>
           </Tabs>
           <footer className="footer">
             <span>
               <img className="footer-logo" src="/brand-logo.png" alt="" /> OnChain Wallet Profiler
             </span>
-            <span>Powered by Nansen AI</span>
             <span>© {new Date().getFullYear()} OnChain Wallet Profiler</span>
           </footer>
         </div>

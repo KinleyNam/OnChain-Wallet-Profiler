@@ -1,3 +1,4 @@
+import { ArrowDownLeft, ArrowUpRight, ChevronDown, ReceiptText } from 'lucide-react';
 import type { ProfileResult } from '../server/classification';
 import { quantity, shortAddress, timestamp, type Transaction } from '@/lib/wallet-data';
 
@@ -7,38 +8,40 @@ const emptyExplanations: Record<string, string> = {
   'Dormant or new wallet': 'No wallet-initiated transaction hash is available. Dormancy is checked from complete transaction history, including the absence of recent sends.',
 };
 
-export function TransactionReferences({
-  references,
-  total,
+export function ProfileTransactionProof({
+  profile,
   transactionByHash,
-  context,
-  emptyText,
 }: {
-  references: NonNullable<ProfileResult['relatedTransactions']>;
-  total: number;
+  profile: ProfileResult;
   transactionByHash: Map<string, Transaction>;
-  context?: string;
-  emptyText: string;
 }) {
-  if (!total) {
-    return <p className="proof-empty">{emptyText}</p>;
+  const references = profile.relatedTransactions ?? [];
+  const total = profile.relatedTransactionCount ?? references.length;
+  if (!references.length) {
+    return <p className="proof-empty">{emptyExplanations[profile.name] ?? 'No verified transaction hash is available for this result.'}</p>;
   }
   return (
-    <details className="proof-list">
-      <summary>
-        Show related transactions ({references.length === total ? total : `${references.length} of ${total}`})
-      </summary>
-      {context && <p className="proof-context">{context}</p>}
+    <div className="proof-list">
+      <h3>Supporting transactions <span>({references.length === total ? total : `${references.length} of ${total}`})</span></h3>
       <ul>
         {references.map((reference) => {
           const transaction = transactionByHash.get(reference.hash.toLowerCase());
+          const movements = transaction?.movements ?? [];
+          const movement = movements.length === 1 ? movements[0] : undefined;
+          const Icon = movement ? movement.direction === 'in' ? ArrowDownLeft : ArrowUpRight : ReceiptText;
+          const counterparty = movement?.counterparty;
           return (
             <li key={reference.hash}>
               <details className="proof-transaction">
                 <summary>
-                  <span>{reference.label}</span>
-                  <code title={reference.hash}>{shortAddress(reference.hash)}</code>
-                  <time dateTime={reference.timestamp}>{timestamp(reference.timestamp)} UTC</time>
+                  <span className="evidence-icon" data-direction={movement?.direction}><Icon size={15} aria-hidden="true" /></span>
+                  <span className="proof-transaction-label"><strong>{reference.label}</strong><code title={reference.hash}>{shortAddress(reference.hash)}</code></span>
+                  <span className="proof-transaction-meta">
+                    {movement && <strong data-direction={movement.direction}>{movement.direction === 'in' ? '+' : '−'}{quantity(Math.abs(movement.amount))} {movement.token}</strong>}
+                    {movements.length > 1 && <strong>{movements.length} transfers</strong>}
+                    <time dateTime={reference.timestamp}>{timestamp(reference.timestamp)} UTC</time>
+                  </span>
+                  <ChevronDown className="evidence-chevron" size={14} aria-hidden="true" />
                 </summary>
                 <div className="proof-transaction-body">
                   <code>{reference.hash}</code>
@@ -47,11 +50,12 @@ export function TransactionReferences({
                       <p>{transaction.type} · {transaction.protocol} · {transaction.successful === undefined ? 'Receipt status unavailable' : transaction.successful ? 'Successful receipt' : 'Failed receipt'}</p>
                       {transaction.fromAddress && <p>From <code>{transaction.fromAddress}</code></p>}
                       {transaction.toAddress && <p>To <code>{transaction.toAddress}</code></p>}
-                      {transaction.movements.length > 0 && (
+                      {counterparty && <p>Transfer counterparty <code>{counterparty}</code></p>}
+                      {movements.length > 0 && (
                         <ul>
-                          {transaction.movements.map((movement) => (
+                          {movements.map((movement) => (
                             <li key={movement.id}>
-                              {movement.direction === 'in' ? 'Received' : 'Sent'} {quantity(movement.amount)} {movement.token}
+                              {movement.direction === 'in' ? 'Received' : 'Sent'} {quantity(Math.abs(movement.amount))} {movement.token}
                             </li>
                           ))}
                         </ul>
@@ -64,22 +68,6 @@ export function TransactionReferences({
           );
         })}
       </ul>
-    </details>
+    </div>
   );
-}
-
-export function ProfileTransactionProof({
-  profile,
-  transactionByHash,
-}: {
-  profile: ProfileResult;
-  transactionByHash: Map<string, Transaction>;
-}) {
-  const references = profile.relatedTransactions ?? [];
-  return <TransactionReferences
-    references={references}
-    total={profile.relatedTransactionCount ?? references.length}
-    transactionByHash={transactionByHash}
-    emptyText={emptyExplanations[profile.name] ?? 'No verified transaction hash is available for this result.'}
-  />;
 }

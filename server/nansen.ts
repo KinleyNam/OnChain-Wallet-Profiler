@@ -119,6 +119,12 @@ function number(value: unknown) {
   return Number.isFinite(result) ? result : 0;
 }
 
+function reportedNumber(value: unknown) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+  const result = Number(value);
+  return Number.isFinite(result) ? result : null;
+}
+
 function tokenColor(identity: string) {
   let hash = 0;
   for (const character of identity.toLowerCase()) {
@@ -593,15 +599,15 @@ export function normalizeNansen(
     value: number(row.value_usd),
   })).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
   const pnlSummary = enrichment.pnlSummary;
-  const rawPnl = pnlSummary?.realized_pnl_usd;
-  const hasRealizedPnl = (typeof rawPnl === 'number' || (typeof rawPnl === 'string' && rawPnl.trim() !== '')) &&
-    Number.isFinite(Number(rawPnl));
-  const tradePerformance = pnlSummary && hasRealizedPnl ? {
-    tradedTokenCount: number(pnlSummary.traded_token_count),
-    tradedTimes: number(pnlSummary.traded_times),
-    realizedPnlUsd: Number(rawPnl),
-    realizedPnlPercent: number(pnlSummary.realized_pnl_percent),
-    winRate: number(pnlSummary.win_rate),
+  const rawWinRate = reportedNumber(pnlSummary?.win_rate);
+  const tradePerformance = pnlSummary ? {
+    tradedTokenCount: reportedNumber(pnlSummary.traded_token_count),
+    tradedTimes: reportedNumber(pnlSummary.traded_times),
+    realizedPnlUsd: reportedNumber(pnlSummary.realized_pnl_usd),
+    realizedPnlPercent: reportedNumber(pnlSummary.realized_pnl_percent),
+    winRate: rawWinRate !== null && rawWinRate >= 0 && rawWinRate <= 100
+      ? (rawWinRate > 1 ? rawWinRate / 100 : rawWinRate)
+      : null,
   } : null;
   const defiPositions = (enrichment.defiHoldings?.protocols ?? [])
     .filter((item) => item.chain.toLowerCase() === 'ethereum')
@@ -628,11 +634,12 @@ export function normalizeNansen(
     flows,
     historicalBalances,
     tradePerformance,
+    balanceSnapshotAvailable: true,
     defiPositions,
     enrichmentCoverage: {
       historicalBalances: enrichment.historicalBalances !== undefined,
       counterparties: enrichment.counterparties !== undefined,
-      tradePerformance: tradePerformance !== null,
+      tradePerformance: tradePerformance !== null && Object.values(tradePerformance).some((metric) => metric !== null),
       defiPositions: enrichment.defiHoldings !== undefined,
     },
     totalBalance: holdings.reduce((sum, item) => sum + item.value, 0),
@@ -870,11 +877,11 @@ export async function createNansenAnalysis(
       address: normalized,
       cutoff: asOf,
       coverage: {
-        transactions30d: receiptCoverage && periodDays >= 30,
-        transactions90d: receiptCoverage && periodDays >= 90,
+        transactions30d: verifiedThirtyDayTransactions,
+        transactions90d: transactionsComplete && receiptCoverage && periodDays >= 90,
         lifetimeTransactions: false,
         dexTrades30d:
-          periodDays >= 30 && receiptCoverage && dexTrades !== undefined,
+          verifiedThirtyDayTransactions && !partialActivity && dexTrades !== undefined,
         defiActions30d: verifiedThirtyDayTransactions,
         holdingHistory90d: verifiedNinetyDayHistory,
         stakingPositionsAndDeposits: verifiedStakingHistory,

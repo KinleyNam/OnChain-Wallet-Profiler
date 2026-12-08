@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
+  Search,
 } from 'lucide-react';
 import {
   Table,
@@ -15,6 +17,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import {
+  currentHoldings,
+  hasBalanceSnapshot,
   quantity,
   relativeTime,
   shortAddress,
@@ -25,13 +29,33 @@ import {
   type WalletData,
 } from '@/lib/wallet-data';
 import './wallet-panels.css';
-import { AllocationCard, MetricCards } from './dashboard-views';
+import { AllocationCard, chartDollar, CountUp, DualFlowChart, formatCount, MetricCards } from './dashboard-views';
+import { knownTokenName, TokenMark, tokenKey } from './token-mark';
 
 const PAGE_SIZE = 10;
+const HOLDINGS_PAGE_SIZE = 7;
+const MOVEMENT_PAGE_SIZE = 6;
+const ACTIVITY_PAGE_SIZE = 8;
+const COUNTERPARTY_PAGE_SIZE = 7;
+const smallTokenPrice = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumSignificantDigits: 4 });
+const preciseUsd = (value: number) => value > 0 && value < 0.01 ? smallTokenPrice.format(value) : usd(value);
+export const balanceMetricLabels = ['Total balance', 'Tokens held', 'Stablecoin share', 'History records'] as const;
 
 function LedgerSearch({ label, query, onChange }: { label: string; query: string; onChange: (query: string) => void }) {
   return <input className="ledger-search" type="search" aria-label={label} placeholder={label}
     value={query} onChange={(event) => onChange(event.target.value)} />;
+}
+
+function LedgerSearchMenu({ label, query, onChange }: { label: string; query: string; onChange: (query: string) => void }) {
+  return (
+    <details className="holdings-search" onToggle={(event) => {
+      if (event.currentTarget.open) event.currentTarget.querySelector('input')?.focus();
+      else onChange('');
+    }}>
+      <summary aria-label={label}><Search size={16} aria-hidden="true" /></summary>
+      <LedgerSearch label={label} query={query} onChange={onChange} />
+    </details>
+  );
 }
 
 function matchesSearch(query: string, ...fields: Array<string | undefined | null>) {
@@ -39,8 +63,7 @@ function matchesSearch(query: string, ...fields: Array<string | undefined | null
 }
 
 const holdingColumns = [
-  ['Asset', 'symbol'], ['Balance', 'balance'], ['Price', 'price'],
-  ['Value', 'value'], ['Allocation', 'allocation'],
+  ['Token', 'symbol'], ['Balance', 'balance'], ['Price', 'price'], ['Value', 'value'],
 ] as const;
 type HoldingSort = (typeof holdingColumns)[number][1];
 
@@ -48,17 +71,21 @@ function Pager({
   page,
   total,
   onChange,
+  pageSize = PAGE_SIZE,
+  compact = false,
 }: {
   page: number;
   total: number;
   onChange: (page: number) => void;
+  pageSize?: number;
+  compact?: boolean;
 }) {
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const pages = Math.max(1, Math.ceil(total / pageSize));
   return (
-    <div className="ledger-pagination">
-      <span aria-live="polite">
+    <div className={`ledger-pagination${compact ? ' ledger-pagination-compact' : ''}`}>
+      <span className={compact ? 'sr-only' : undefined} aria-live="polite">
         {total
-          ? `${page * PAGE_SIZE + 1}–${Math.min((page + 1) * PAGE_SIZE, total)} of ${total.toLocaleString()}`
+          ? `${page * pageSize + 1}–${Math.min((page + 1) * pageSize, total)} of ${total.toLocaleString()}`
           : 'No records'}
       </span>
       <div>
@@ -71,8 +98,8 @@ function Pager({
         >
           <ChevronLeft size={16} />
         </button>
-        <span>
-          Page {page + 1} of {pages}
+        <span className={compact ? 'ledger-page-number' : undefined} aria-label={compact ? `Page ${page + 1} of ${pages}` : undefined}>
+          {compact ? page + 1 : `Page ${page + 1} of ${pages}`}
         </span>
         <button
           type="button"
@@ -93,38 +120,39 @@ export function BalancesPanel({ data }: { data: WalletData }) {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<{ column: HoldingSort; ascending: boolean }>({ column: 'value', ascending: false });
   const holdings = useMemo(() => {
-    const column = sort.column === 'allocation' ? 'value' : sort.column;
-    return data.holdings.filter((holding) => matchesSearch(query.trim().toLowerCase(), holding.symbol, holding.name, holding.tokenAddress))
+    const column = sort.column;
+    return currentHoldings(data).filter((holding) => matchesSearch(query.trim().toLowerCase(), holding.symbol, holding.name, holding.tokenAddress))
       .sort((a, b) => {
         const comparison = column === 'symbol' ? a.symbol.localeCompare(b.symbol) : a[column] - b[column];
         return (sort.ascending ? comparison : -comparison) || a.symbol.localeCompare(b.symbol);
       });
-  }, [data.holdings, query, sort]);
-  const currentPage = Math.min(page, Math.max(0, Math.ceil(holdings.length / PAGE_SIZE) - 1));
-  const stablecoinValue = data.holdings.filter((holding) => ['USDC', 'USDT', 'DAI', 'USDS'].includes(holding.symbol.toUpperCase())).reduce((total, holding) => total + holding.value, 0);
+  }, [data, query, sort]);
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(holdings.length / HOLDINGS_PAGE_SIZE) - 1));
+  const held = currentHoldings(data);
+  const stablecoinValue = held.filter((holding) => ['USDC', 'USDT', 'DAI', 'USDS'].includes(holding.symbol.toUpperCase())).reduce((total, holding) => total + holding.value, 0);
+  const snapshot = hasBalanceSnapshot(data);
 
   return (
     <div className="balances-view">
       <MetricCards items={[
-        { label: 'Total balance', value: usd(data.totalBalance), note: 'Current Ethereum assets' },
-        { label: 'Tokens held', value: data.holdings.length.toLocaleString(), note: 'ETH and ERC-20' },
-        { label: 'Stablecoin share', value: data.totalBalance ? `${(stablecoinValue / data.totalBalance * 100).toFixed(1)}%` : 'Unavailable', note: 'USDC, USDT, DAI, USDS' },
-        { label: 'History records', value: data.historicalBalances.length.toLocaleString(), note: 'Balance snapshots available' },
+        { label: balanceMetricLabels[0], value: snapshot ? { amount: data.totalBalance, format: usd } : 'Unavailable' },
+        { label: balanceMetricLabels[1], value: snapshot ? { amount: held.length, format: formatCount } : 'Unavailable' },
+        { label: balanceMetricLabels[2], value: snapshot && data.totalBalance > 0 ? { amount: stablecoinValue / data.totalBalance * 100, format: (value) => `${value.toFixed(1)}%` } : 'Unavailable', tone: 'balance-stablecoin-share' },
+        { label: balanceMetricLabels[3], value: data.enrichmentCoverage.historicalBalances ? { amount: data.historicalBalances.length, format: formatCount } : 'Unavailable', note: 'Historical balance points' },
       ]} />
       <div className="design-split balance-split">
       <AllocationCard data={data} />
     <section className="panel holdings-panel">
       <div className="panel-heading">
         <div>
-          <h2>Assets on Ethereum</h2>
-          <p>ETH and ERC-20 tokens held on Ethereum · as of {new Date(data.asOf).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}</p>
+          <h2>Current holdings</h2>
+          <p title={`Snapshot as of ${new Date(data.asOf).toLocaleDateString('en-US', { dateStyle: 'medium', timeZone: 'UTC' })} UTC`}>Token balances valued in USD</p>
         </div>
-        <span className="holdings-count">{holdings.length.toLocaleString('en-US')} assets</span>
+        <LedgerSearchMenu label="Search tokens" query={query} onChange={(value) => { setQuery(value); setPage(0); }} />
       </div>
-      <div className="ledger-toolbar"><LedgerSearch label="Search assets" query={query} onChange={(value) => { setQuery(value); setPage(0); }} /></div>
       <Table className="ledger-table">
         <caption className="sr-only">
-          Token balances and allocation at the snapshot date
+          Current Ethereum token balances and USD values
         </caption>
         <TableHeader>
           <TableRow>
@@ -139,13 +167,11 @@ export function BalancesPanel({ data }: { data: WalletData }) {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {holdings.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE).map((h) => (
+          {holdings.slice(currentPage * HOLDINGS_PAGE_SIZE, (currentPage + 1) * HOLDINGS_PAGE_SIZE).map((h) => (
             <TableRow key={h.tokenAddress}>
               <TableCell>
                 <div className="asset-name">
-                  <span className="asset-mark" style={{ borderColor: h.color }}>
-                    {h.symbol.slice(0, 1)}
-                  </span>
+                  <TokenMark tokenAddress={h.tokenAddress} symbol={h.symbol} />
                   <div>
                     <b>{h.symbol}</b>
                     <small>{h.name}</small>
@@ -155,31 +181,44 @@ export function BalancesPanel({ data }: { data: WalletData }) {
               <TableCell>
                 {quantity(h.balance)} {h.symbol}
               </TableCell>
-              <TableCell>{usd(h.price)}</TableCell>
+              <TableCell>{preciseUsd(h.price)}</TableCell>
               <TableCell>
                 <b>{usd(h.value)}</b>
               </TableCell>
-              <TableCell>
-                {(data.totalBalance ? (h.value / data.totalBalance) * 100 : 0).toFixed(1)}%
-              </TableCell>
             </TableRow>
           ))}
-          {!holdings.length && <TableRow><TableCell colSpan={5} className="ledger-empty">No assets found.</TableCell></TableRow>}
+          {!holdings.length && <TableRow><TableCell colSpan={4} className="ledger-empty">{snapshot ? 'No assets found.' : 'No current balance snapshot was available.'}</TableCell></TableRow>}
         </TableBody>
       </Table>
-      <Pager page={currentPage} total={holdings.length} onChange={setPage} />
+      <Pager page={currentPage} total={holdings.length} pageSize={HOLDINGS_PAGE_SIZE} compact onChange={setPage} />
     </section>
       </div>
     </div>
   );
 }
 
+const activityActions = ['Swap', 'Transfer', 'Approve', 'Deposit', 'Withdraw'] as const;
+const transactionMethodName = (type: string) => type.split('(', 1)[0].trim() || 'Transaction';
+
+function activityAction(type: string): (typeof activityActions)[number] | undefined {
+  const method = transactionMethodName(type).replace(/[\s_-]/g, '').toLowerCase();
+  if (/^(swap|exactinput|exactoutput|unoswap)/.test(method)) return 'Swap';
+  if (/^(transfer|safetransfer|tokentransfer|received|sent)/.test(method)) return 'Transfer';
+  if (/^(approve|permit|increaseallowance|decreaseallowance)/.test(method)) return 'Approve';
+  if (/^(deposit|supply)/.test(method)) return 'Deposit';
+  if (/^(withdraw|redeem)/.test(method)) return 'Withdraw';
+}
+
 export function TransactionTable({
   transactions,
   onProtocol,
+  activityLayout = false,
+  monthFilter,
 }: {
   transactions: Transaction[];
   onProtocol?: (name: string) => void;
+  activityLayout?: boolean;
+  monthFilter?: { label: string; clear: () => void };
 }) {
   const [type, setType] = useState('all');
   const [query, setQuery] = useState('');
@@ -190,33 +229,51 @@ export function TransactionTable({
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(timer);
   }, []);
-  const filtered = useMemo(() => transactions.filter(
-    (t) => (type === 'all' || t.type === type) &&
-      matchesSearch(query.trim().toLowerCase(), t.hash, t.type, t.protocol, t.fromAddress, t.toAddress),
-  ).sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)), [transactions, type, query]);
-  const types = [...new Set(transactions.map((t) => t.type))].sort();
+  const filtered = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return transactions.filter((transaction) => {
+      const action = activityLayout ? activityAction(transaction.type) : transaction.type;
+      return (type === 'all' || action === type)
+        && matchesSearch(term, transaction.hash, transaction.type, action, transaction.protocol, transaction.fromAddress, transaction.toAddress);
+    }).sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+  }, [transactions, type, query, activityLayout]);
+  const pageSize = activityLayout ? ACTIVITY_PAGE_SIZE : PAGE_SIZE;
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
+  const updateQuery = (value: string) => { setQuery(value); setPage(0); setExpanded(null); };
+  const updateType = (value: string) => { setType(value); setPage(0); setExpanded(null); };
   return (
     <div>
-      <div className="ledger-toolbar">
+      {activityLayout ? (
+        <div className="activity-ledger-heading">
+          <h2>Transactions</h2>
+          <div className="activity-ledger-controls">
+            <fieldset className="activity-action-filters">
+              <legend className="sr-only">Filter by transaction action</legend>
+              {['All', ...activityActions].map((label) => {
+                const value = label === 'All' ? 'all' : label;
+                return <button type="button" key={label} aria-pressed={type === value} onClick={() => updateType(value)}>{label}</button>;
+              })}
+            </fieldset>
+            <LedgerSearchMenu label="Search transactions" query={query} onChange={updateQuery} />
+          </div>
+        </div>
+      ) : <div className="ledger-toolbar">
         <span>{filtered.length.toLocaleString('en-US')} transactions</span>
-        <LedgerSearch label="Search transactions" query={query} onChange={(value) => { setQuery(value); setPage(0); setExpanded(null); }} />
+        <LedgerSearch label="Search transactions" query={query} onChange={updateQuery} />
         <label>
           Action
           <select
             value={type}
-            onChange={(e) => {
-              setType(e.target.value);
-              setPage(0);
-              setExpanded(null);
-            }}
+            onChange={(event) => updateType(event.target.value)}
           >
             <option value="all">All actions</option>
-            {types.map((t) => (
+            {[...new Set(transactions.map((t) => t.type))].sort().map((t) => (
               <option key={t}>{t}</option>
             ))}
           </select>
         </label>
-      </div>
+      </div>}
+      {monthFilter && <div className="activity-month-filter"><span>Showing {monthFilter.label} · UTC</span><button type="button" className="secondary" onClick={monthFilter.clear}>Clear month</button></div>}
       <Table className="ledger-table">
         <caption className="sr-only">
           Transactions; select a transaction ID to inspect its token movements
@@ -224,10 +281,10 @@ export function TransactionTable({
         <TableHeader>
           <TableRow>
             {[
-              'Transaction',
+              activityLayout ? 'Hash' : 'Transaction',
               'Action',
               'Protocol',
-              'Token movements',
+              activityLayout ? 'Token movement' : 'Token movements',
               'Value',
               'Age',
             ].map((h) => (
@@ -236,7 +293,7 @@ export function TransactionTable({
           </TableRow>
         </TableHeader>
         <TableBody>
-          {filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((t) => (
+          {filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map((t) => (
             <TransactionRows
               key={t.hash}
               transaction={t}
@@ -244,6 +301,7 @@ export function TransactionTable({
               now={now}
               onExpand={() => setExpanded(expanded === t.hash ? null : t.hash)}
               onProtocol={onProtocol}
+              activityLayout={activityLayout}
             />
           ))}
           {!filtered.length && (
@@ -256,8 +314,10 @@ export function TransactionTable({
         </TableBody>
       </Table>
       <Pager
-        page={page}
+        page={currentPage}
         total={filtered.length}
+        pageSize={pageSize}
+        compact={activityLayout}
         onChange={(p) => {
           setPage(p);
           setExpanded(null);
@@ -272,12 +332,14 @@ function TransactionRows({
   now,
   onExpand,
   onProtocol,
+  activityLayout,
 }: {
   transaction: Transaction;
   expanded: boolean;
   now: number;
   onExpand: () => void;
   onProtocol?: (name: string) => void;
+  activityLayout: boolean;
 }) {
   return (
     <>
@@ -290,9 +352,10 @@ function TransactionRows({
             onClick={onExpand}
           >
             {shortAddress(t.hash)}
+            {activityLayout && <ChevronDown size={12} className="activity-transaction-chevron" aria-hidden="true" />}
           </button>
         </TableCell>
-        <TableCell>{t.type}</TableCell>
+        <TableCell title={activityLayout ? t.type : undefined}>{activityLayout ? activityAction(t.type) ?? transactionMethodName(t.type) : t.type}</TableCell>
         <TableCell>
           {onProtocol ? (
             <button
@@ -320,7 +383,7 @@ function TransactionRows({
             ))}
           </div>
         </TableCell>
-        <TableCell>{t.valueAvailable === false ? '—' : usd(t.value)}</TableCell>
+        <TableCell>{t.valueAvailable === false ? '—' : activityLayout ? preciseUsd(t.value) : usd(t.value)}</TableCell>
         <TableCell>
           <time
             dateTime={t.timestamp}
@@ -365,26 +428,80 @@ function TransactionRows({
   );
 }
 
-export function MovementPanel({
+type MovementAsset = {
+  key: string;
+  symbol: string;
+  tokenAddress?: string;
+  incoming: number;
+  outgoing: number;
+  incomingUsd: number;
+  outgoingUsd: number;
+};
+
+function movementPrice(movement: Movement) {
+  if (movement.usdAvailable === false || !Number.isFinite(movement.usd)) return null;
+  return movement.usdAvailable === true || movement.usd > 0 ? movement.usd : null;
+}
+
+function MovementToken({ symbol, tokenAddress, name }: { symbol: string; tokenAddress?: string; name?: string }) {
+  const label = name || knownTokenName(tokenAddress, symbol);
+  return (
+    <div className="asset-name">
+      <TokenMark tokenAddress={tokenAddress} symbol={symbol} />
+      <div><b>{symbol}</b>{label && <small>{label}</small>}</div>
+    </div>
+  );
+}
+
+function MovementAddress({ address, label }: { address: string; label?: string }) {
+  if (!address) return <span>—</span>;
+  return <span className="movement-address" title={address}>
+    {label ? <><b>{label}</b><small>{shortAddress(address)}</small></> : shortAddress(address)}
+  </span>;
+}
+
+const overviewMovementColumns = ['Transaction', 'Direction', 'Token', 'From', 'To', 'Amount', 'Value', 'Time (UTC)'] as const;
+const flowMovementColumns = ['Direction', 'Amount', 'From', 'To', 'Protocol', 'Transaction', 'Time (UTC)'] as const;
+
+function MovementPanel({
   movements,
   title = 'Token movements',
-  subtitle = 'ETH and ERC-20 movements across available history. Direction does not prove who initiated the transaction.',
+  subtitle,
+  walletAddress,
+  tokenNames,
 }: {
   movements: Movement[];
   title?: string;
   subtitle?: string;
+  walletAddress?: string;
+  tokenNames?: ReadonlyMap<string, string>;
 }) {
   const [token, setToken] = useState('all');
   const [query, setQuery] = useState('');
   const [direction, setDirection] = useState('all');
   const [page, setPage] = useState(0);
   const [copiedHash, setCopiedHash] = useState<string | null>(null);
+  const options = useMemo(() => {
+    const symbols = new Map<string, string>();
+    for (const movement of movements) symbols.set(tokenKey(movement.tokenAddress, movement.token), movement.token);
+    const occurrences = new Map<string, number>();
+    for (const symbol of symbols.values()) occurrences.set(symbol, (occurrences.get(symbol) ?? 0) + 1);
+    return [...symbols].sort(([, a], [, b]) => a.localeCompare(b)).map(([key, symbol]) => ({
+      key,
+      label: (occurrences.get(symbol) ?? 0) > 1 && key.startsWith('0x') ? `${symbol} · ${shortAddress(key)}` : symbol,
+    }));
+  }, [movements]);
   const filtered = useMemo(() => movements.filter(
     (m) =>
-      (token === 'all' || m.token === token) &&
+      (token === 'all' || tokenKey(m.tokenAddress, m.token) === token) &&
       (direction === 'all' || m.direction === direction) &&
       matchesSearch(query.trim().toLowerCase(), m.hash, m.token, m.tokenAddress, m.from, m.to, m.protocol),
   ).sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)), [movements, token, direction, query]);
+  const isOverview = Boolean(walletAddress);
+  const pageSize = isOverview ? MOVEMENT_PAGE_SIZE : PAGE_SIZE;
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
+  const columns = isOverview ? overviewMovementColumns : flowMovementColumns;
+
   async function copyHash(hash: string) {
     try {
       await navigator.clipboard.writeText(hash);
@@ -394,281 +511,334 @@ export function MovementPanel({
       setCopiedHash(null);
     }
   }
+
   return (
     <section className="panel movements-panel">
       <div className="panel-heading">
         <div>
           <h2>{title}</h2>
-          <p>{subtitle}</p>
+          {subtitle && <p>{subtitle}</p>}
         </div>
-      </div>
-      <div className="ledger-toolbar">
-        <LedgerSearch label="Search movements" query={query} onChange={(value) => { setQuery(value); setPage(0); }} />
-        <div className="ledger-filters">
-          <label>
-            Asset
-            <select
-              value={token}
-              onChange={(e) => {
-                setToken(e.target.value);
-                setPage(0);
-              }}
-            >
+        <div className="ledger-toolbar">
+          <LedgerSearchMenu label="Search movements" query={query} onChange={(value) => { setQuery(value); setPage(0); }} />
+          <div className="ledger-filters">
+            <select aria-label="Token" value={token} onChange={(event) => { setToken(event.target.value); setPage(0); }}>
               <option value="all">All tokens</option>
-              {[...new Set(movements.map((item) => item.token))].sort().map((symbol) => (
-                <option key={symbol}>{symbol}</option>
-              ))}
+              {options.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
             </select>
-          </label>
-          <label>
-            Direction
-            <select
-              value={direction}
-              onChange={(e) => {
-                setDirection(e.target.value);
-                setPage(0);
-              }}
-            >
+            <select aria-label="Direction" value={direction} onChange={(event) => { setDirection(event.target.value); setPage(0); }}>
               <option value="all">Both ways</option>
               <option value="in">Incoming</option>
               <option value="out">Outgoing</option>
             </select>
-          </label>
+          </div>
         </div>
       </div>
       <Table className="ledger-table">
-        <caption className="sr-only">
-          Token transfer ledger with sender, recipient, and transaction
-          identifier
-        </caption>
-        <TableHeader>
-          <TableRow>
-            {[
-              'Direction',
-              'Amount',
-              'From',
-              'To',
-              'Protocol',
-              'Transaction',
-              'Date (UTC)',
-            ].map((h) => (
-              <TableHead key={h}>{h}</TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
+        <caption className="sr-only">Token transfer ledger</caption>
+        <TableHeader><TableRow>
+          {columns.map((column) => <TableHead key={column}>{column}</TableHead>)}
+        </TableRow></TableHeader>
         <TableBody>
-          {filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((m) => (
-            <TableRow key={m.id}>
-              <TableCell>
-                <span className={`movement-direction movement-${m.direction}`}>
-                  {m.direction === 'in' ? (
-                    <ArrowDownLeft size={14} />
-                  ) : (
-                    <ArrowUpRight size={14} />
-                  )}
-                  {m.direction === 'in' ? 'Incoming' : 'Outgoing'}
-                </span>
-              </TableCell>
-              <TableCell>
-                <b>
-                  {quantity(m.amount)} {m.token}
-                </b>
-              </TableCell>
-              <TableCell>
-                <span title={m.from}>{shortAddress(m.from)}</span>
-              </TableCell>
-              <TableCell>
-                <span title={m.to}>{shortAddress(m.to)}</span>
-              </TableCell>
-              <TableCell>{m.protocol}</TableCell>
-              <TableCell>
-                <span className="hash-copy" title={m.hash}>
-                  <span>{shortAddress(m.hash)}</span>
-                  <button
-                    type="button"
-                    onClick={() => void copyHash(m.hash)}
-                    aria-label={copiedHash === m.hash ? 'Transaction ID copied' : `Copy transaction ID ${m.hash}`}
-                    title={copiedHash === m.hash ? 'Copied' : 'Copy transaction ID'}
-                  >
-                    <Copy size={13} />
+          {filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map((movement) => {
+            const price = movementPrice(movement);
+            const isWallet = (address: string) => walletAddress?.toLowerCase() === address?.toLowerCase();
+            const protocol = !['Unknown', 'No protocol'].includes(movement.protocol) ? movement.protocol : undefined;
+            const cells = {
+              Transaction: (
+                <span className="hash-copy" title={movement.hash}>
+                  <span>{shortAddress(movement.hash)}</span>
+                  <button type="button" onClick={() => void copyHash(movement.hash)}
+                    aria-label={copiedHash === movement.hash ? 'Transaction ID copied' : `Copy transaction ID ${movement.hash}`}
+                    title={copiedHash === movement.hash ? 'Copied' : 'Copy transaction ID'}>
+                    <Copy size={13} aria-hidden="true" />
                   </button>
                 </span>
-              </TableCell>
-              <TableCell>{timestamp(m.timestamp)}</TableCell>
-            </TableRow>
-          ))}
-          {!filtered.length && (
-            <TableRow>
-              <TableCell colSpan={7} className="ledger-empty">
-                No token movements match these filters.
-              </TableCell>
-            </TableRow>
-          )}
+              ),
+              Direction: (
+                <span className={`movement-direction movement-${movement.direction}`}>
+                  {movement.direction === 'in' ? <ArrowDownLeft size={13} aria-hidden="true" /> : <ArrowUpRight size={13} aria-hidden="true" />}
+                  {movement.direction === 'in' ? 'Incoming' : 'Outgoing'}
+                </span>
+              ),
+              Token: <MovementToken tokenAddress={movement.tokenAddress} symbol={movement.token} name={tokenNames?.get(tokenKey(movement.tokenAddress, movement.token))} />,
+              From: <MovementAddress address={movement.from} label={isWallet(movement.from) ? 'This wallet' : isOverview && movement.direction === 'in' ? protocol : undefined} />,
+              To: <MovementAddress address={movement.to} label={isWallet(movement.to) ? 'This wallet' : isOverview && movement.direction === 'out' ? protocol : undefined} />,
+              Amount: <b>{quantity(isOverview ? Math.abs(movement.amount) : movement.amount)}{!isOverview && ` ${movement.token}`}</b>,
+              Value: price === null ? <span title="USD value unavailable">—</span> : preciseUsd(price),
+              Protocol: movement.protocol,
+              'Time (UTC)': timestamp(movement.timestamp),
+            };
+            return <TableRow key={movement.id}>{columns.map((column) => <TableCell key={column}>{cells[column]}</TableCell>)}</TableRow>;
+          })}
+          {!filtered.length && <TableRow><TableCell colSpan={columns.length} className="ledger-empty">No token movements match these filters.</TableCell></TableRow>}
         </TableBody>
       </Table>
-      <Pager page={page} total={filtered.length} onChange={setPage} />
+      <Pager page={currentPage} total={filtered.length} pageSize={pageSize} compact={isOverview} onChange={setPage} />
     </section>
   );
+}
+
+export function TokenMovementsPanel({ data }: { data: WalletData }) {
+  const [page, setPage] = useState(0);
+  const tokenNames = new Map(data.holdings.map(({ tokenAddress, symbol, name }) => [tokenKey(tokenAddress, symbol), name]));
+  const heldKeys = new Set(currentHoldings(data).map(({ tokenAddress, symbol }) => tokenKey(tokenAddress, symbol)));
+  const byAsset = new Map<string, MovementAsset>();
+  let pricedCount = 0;
+  let unpricedCount = 0;
+  for (const movement of data.movements) {
+    const key = tokenKey(movement.tokenAddress, movement.token);
+    const asset = byAsset.get(key) ?? {
+      key, symbol: movement.token, tokenAddress: movement.tokenAddress,
+      incoming: 0, outgoing: 0, incomingUsd: 0, outgoingUsd: 0,
+    };
+    const price = movementPrice(movement);
+    const amount = Math.abs(movement.amount);
+    if (amount > 0) {
+      if (price === null) unpricedCount += 1;
+      else pricedCount += 1;
+    }
+    if (movement.direction === 'in') {
+      asset.incoming += amount;
+      asset.incomingUsd += price ?? 0;
+    } else {
+      asset.outgoing += amount;
+      asset.outgoingUsd += price ?? 0;
+    }
+    byAsset.set(key, asset);
+  }
+  const assets = [...byAsset.values()].sort((a, b) =>
+    (b.incomingUsd + b.outgoingUsd) - (a.incomingUsd + a.outgoingUsd) || a.symbol.localeCompare(b.symbol),
+  );
+  const totalIn = assets.reduce((total, asset) => total + asset.incomingUsd, 0);
+  const totalOut = assets.reduce((total, asset) => total + asset.outgoingUsd, 0);
+  const chartItems = assets.filter(({ key, incomingUsd, outgoingUsd }) => heldKeys.has(key) && (incomingUsd > 0 || outgoingUsd > 0))
+    .map(({ key, symbol, incomingUsd, outgoingUsd }) => ({ id: key, label: symbol, incoming: incomingUsd, outgoing: outgoingUsd }));
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(assets.length / MOVEMENT_PAGE_SIZE) - 1));
+  const estimates = pricedCount > 0 && unpricedCount > 0 ? 'Estimated USD totals from priced movements' : 'Estimated totals in USD';
+  return (
+    <div className="token-movements-view">
+      <div className="design-split movement-charts">
+        <AllocationCard data={data} />
+        <DualFlowChart
+          title="Token movement"
+          subtitle="Inflow vs outflow for current holdings"
+          items={chartItems}
+          limit={6}
+          compactAxis
+          emptyMessage={!hasBalanceSnapshot(data) ? 'Current balances are unavailable.' : 'No priced movements were found for currently held tokens.'}
+        />
+      </div>
+      <MovementPanel movements={data.movements} walletAddress={data.address} tokenNames={tokenNames} />
+      <section className="panel movement-summary">
+        <div className="panel-heading"><div><h2>Movement summary</h2><p>{estimates} · Rows show token amounts</p></div></div>
+        <div className="movement-totals">
+          {([['Total incoming', totalIn], ['Total outgoing', totalOut], ['Total net', totalIn - totalOut]] as const).map(([label, value]) => (
+            <div key={label}><span>{label}</span><strong>{pricedCount ? <CountUp amount={value} format={usd} /> : 'Unavailable'}</strong></div>
+          ))}
+        </div>
+        <Table className="ledger-table movement-summary-table">
+          <caption className="sr-only">Total movements by token in token units</caption>
+          <TableHeader><TableRow>{['Token', 'Incoming', 'Outgoing', 'Net'].map((label) => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader>
+          <TableBody>
+            {assets.slice(currentPage * MOVEMENT_PAGE_SIZE, (currentPage + 1) * MOVEMENT_PAGE_SIZE).map((asset) => {
+              const net = asset.incoming - asset.outgoing;
+              return (
+                <TableRow key={asset.key}>
+                  <TableCell><MovementToken tokenAddress={asset.tokenAddress} symbol={asset.symbol} name={tokenNames.get(asset.key)} /></TableCell>
+                  <TableCell>{quantity(asset.incoming)}</TableCell>
+                  <TableCell>{quantity(asset.outgoing)}</TableCell>
+                  <TableCell>{net > 0 ? '+' : ''}{quantity(net)}</TableCell>
+                </TableRow>
+              );
+            })}
+            {!assets.length && <TableRow><TableCell colSpan={4} className="ledger-empty">No token movements were returned.</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+        <Pager page={currentPage} total={assets.length} pageSize={MOVEMENT_PAGE_SIZE} compact onChange={setPage} />
+      </section>
+    </div>
+  );
+}
+
+export const fundFlowMetricLabels = ['Total inflow', 'Total outflow', 'Net flow', 'Top counterparty share'] as const;
+
+export const protocolMetricLabels = ['Protocols used', 'Protocol volume overall', 'Interactions', 'Most used'] as const;
+export const protocolVolumeColumns = ['Protocol', 'Inflow', 'Outflow', 'Total volume', 'Total volume %', 'Interactions'] as const;
+const PROTOCOL_PAGE_SIZE = 8;
+
+export function ProtocolUsagePanel({ data, onProtocol }: { data: WalletData; onProtocol: (name: string) => void }) {
+  const [page, setPage] = useState(0);
+  const { ranked, total, interactions, mostUsed } = useMemo(() => {
+    const named = data.protocols.filter(({ name, count }) => count > 0 && name !== 'No protocol' && name !== 'Unknown');
+    const byName = new Map(named.map(({ name, count }) => [name, {
+      label: name, count, incoming: 0, outgoing: 0, hasPricing: false,
+    }]));
+    for (const movement of data.movements) {
+      const row = byName.get(movement.protocol);
+      if (!row || movement.usdAvailable === false || !Number.isFinite(movement.usd) || movement.usd < 0) continue;
+      row.hasPricing = true;
+      if (movement.direction === 'in') row.incoming += movement.usd;
+      else row.outgoing += movement.usd;
+    }
+    const ranked = [...byName.values()]
+      .map((row) => ({ ...row, volume: row.incoming + row.outgoing }))
+      .sort((a, b) => b.volume - a.volume || Number(b.hasPricing) - Number(a.hasPricing) || b.count - a.count);
+    const mostUsed = ranked.reduce<(typeof ranked)[number] | undefined>(
+      (leader, row) => !leader || row.count > leader.count ? row : leader, undefined,
+    );
+    return {
+      ranked, mostUsed,
+      total: ranked.reduce((sum, row) => sum + row.volume, 0),
+      interactions: ranked.reduce((sum, row) => sum + row.count, 0),
+    };
+  }, [data.movements, data.protocols]);
+
+  const hasPricing = ranked.some((row) => row.hasPricing);
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(ranked.length / PROTOCOL_PAGE_SIZE) - 1));
+  return <div className="protocol-usage-view">
+    <MetricCards items={[
+      { label: protocolMetricLabels[0], value: { amount: ranked.length, format: formatCount } },
+      { label: protocolMetricLabels[1], value: hasPricing ? { amount: total, format: chartDollar } : ranked.length ? 'Unavailable' : '—' },
+      { label: protocolMetricLabels[2], value: { amount: interactions, format: formatCount } },
+      { label: protocolMetricLabels[3], value: mostUsed?.label ?? '—' },
+    ]} />
+    <DualFlowChart title="Protocols volume" subtitle="Incoming and outgoing totals for priced transfers"
+      items={ranked.filter((row) => row.volume > 0)} unavailable={ranked.length > 0 && !hasPricing}
+      limit={PROTOCOL_PAGE_SIZE} compactAxis emptyMessage={ranked.length ? 'No priced protocol volume was recorded.' : 'No named protocol transactions were found.'} />
+    <section className="panel protocol-volume-panel" aria-label="Protocol volume and interactions">
+      <Table className="ledger-table protocol-volume-table">
+        <caption className="sr-only">Protocol volume from priced transfers in USD. Select a protocol to view its transactions.</caption>
+        <TableHeader><TableRow>
+          {protocolVolumeColumns.map((label) => <TableHead key={label} scope="col">{label}</TableHead>)}
+        </TableRow></TableHeader>
+        <TableBody>
+          {ranked.slice(currentPage * PROTOCOL_PAGE_SIZE, (currentPage + 1) * PROTOCOL_PAGE_SIZE).map((row) => <TableRow key={row.label}>
+            <TableCell><button type="button" className="protocol-volume-link" aria-label={`View ${row.label} transactions`} onClick={() => onProtocol(row.label)}>{row.label}</button></TableCell>
+            <TableCell>{row.hasPricing ? usd(row.incoming) : '—'}</TableCell>
+            <TableCell>{row.hasPricing ? usd(row.outgoing) : '—'}</TableCell>
+            <TableCell>{row.hasPricing ? usd(row.volume) : '—'}</TableCell>
+            <TableCell>{row.hasPricing && total > 0 ? `${(row.volume / total * 100).toFixed(1)}%` : '—'}</TableCell>
+            <TableCell>{row.count.toLocaleString()}</TableCell>
+          </TableRow>)}
+          {!ranked.length && <TableRow><TableCell colSpan={protocolVolumeColumns.length} className="ledger-empty">No named protocol transactions were found.</TableCell></TableRow>}
+        </TableBody>
+      </Table>
+      <Pager page={currentPage} total={ranked.length} pageSize={PROTOCOL_PAGE_SIZE} compact onChange={setPage} />
+    </section>
+  </div>;
 }
 
 export function FundFlows({ data }: { data: WalletData }) {
   const [page, setPage] = useState(0);
   const [query, setQuery] = useState('');
-  const flows = useMemo(() => data.flows
-    .filter((flow) => matchesSearch(query.trim().toLowerCase(), flow.name, flow.label))
-    .sort((a, b) => (b.incoming + b.outgoing) - (a.incoming + a.outgoing)), [data.flows, query]);
-  const [selected, setSelected] = useState<{
-    name: string;
-    direction: 'in' | 'out';
-  } | null>(null);
-  const filtered = selected
-    ? data.movements.filter(
-        (m) =>
-          m.counterparty === selected.name &&
-          m.direction === selected.direction,
-      )
-    : data.movements;
-  const currentPage = Math.min(
-    page,
-    Math.max(0, Math.ceil(flows.length / PAGE_SIZE) - 1),
-  );
-  const flowSource = data.flows[0]?.source;
-  const incoming = data.flows.length
-    ? data.flows.reduce((sum, flow) => sum + flow.incoming, 0)
-    : data.incoming;
-  const outgoing = data.flows.length
-    ? data.flows.reduce((sum, flow) => sum + flow.outgoing, 0)
-    : data.outgoing;
-  const valuation = flowSource === 'nansen-counterparties' ? 'complete' : data.usdValuation ?? 'complete';
-  const flowValue = (value: number) => valuation === 'unavailable' ? '—' : usd(value);
+  const [selected, setSelected] = useState<{ address: string; direction: 'in' | 'out' } | null>(null);
+  const { ranked, transferHashes } = useMemo(() => {
+    const hashes = new Map<string, Set<string>>();
+    for (const movement of data.movements) {
+      if (!movement.counterparty || !movement.hash) continue;
+      const key = movement.counterparty.toLowerCase();
+      const existing = hashes.get(key) ?? new Set<string>();
+      existing.add(movement.hash.toLowerCase());
+      hashes.set(key, existing);
+    }
+    return {
+      ranked: [...data.flows].sort((a, b) => (b.incoming + b.outgoing) - (a.incoming + a.outgoing)),
+      transferHashes: hashes,
+    };
+  }, [data.flows, data.movements]);
+
+  const term = query.trim().toLowerCase();
+  const flows = ranked.filter((flow) => matchesSearch(term, flow.name, flow.label));
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(flows.length / COUNTERPARTY_PAGE_SIZE) - 1));
+  const incoming = ranked.length ? ranked.reduce((sum, flow) => sum + flow.incoming, 0) : data.incoming;
+  const outgoing = ranked.length ? ranked.reduce((sum, flow) => sum + flow.outgoing, 0) : data.outgoing;
+  const gross = incoming + outgoing;
+  const net = incoming - outgoing;
+  const dedicated = ranked.some((flow) => flow.source === 'nansen-counterparties');
+  const valuation = dedicated ? 'complete' : data.usdValuation ?? 'complete';
+  const available = valuation !== 'unavailable';
+  const share = (amount: number) => available && gross > 0 ? `${(amount / gross * 100).toFixed(1)}%` : '—';
+  const top = ranked[0];
+  const labelFor = (flow: WalletData['flows'][number]) => flow.label || shortAddress(flow.name);
+  const chartRows = ranked.filter((flow) => flow.incoming > 0 || flow.outgoing > 0)
+    .map((flow) => ({ id: flow.name, label: labelFor(flow), incoming: flow.incoming, outgoing: flow.outgoing }));
+  const selectedFlow = ranked.find((flow) => flow.name === selected?.address);
+  const transferDetails = selected ? data.movements.filter((movement) =>
+    movement.counterparty?.toLowerCase() === selected.address.toLowerCase() && movement.direction === selected.direction,
+  ) : [];
+
   return (
-    <>
+    <div className="fund-flows-view">
+      <MetricCards items={[
+        { label: fundFlowMetricLabels[0], value: available ? { amount: incoming, format: usd } : 'Unavailable', note: 'Received', tone: 'fund-inflow' },
+        { label: fundFlowMetricLabels[1], value: available ? { amount: outgoing, format: usd } : 'Unavailable', note: 'Sent', tone: 'fund-outflow' },
+        { label: fundFlowMetricLabels[2], value: available ? { amount: net, format: (value) => `${value > 0 ? '+' : ''}${usd(value)}` } : 'Unavailable', note: 'Inflow minus outflow', tone: 'fund-net' },
+        { label: fundFlowMetricLabels[3], value: top && available && gross > 0 ? { amount: top.incoming + top.outgoing, format: share } : top ? '—' : 'Unavailable', note: top ? labelFor(top) : undefined },
+      ]} />
+
+      <DualFlowChart
+        title="Flow by counterparty"
+        subtitle={valuation === 'partial' ? 'Incoming and outgoing USD totals for priced movements' : 'Incoming and outgoing USD totals'}
+        items={chartRows}
+        unavailable={!available}
+        limit={6}
+        compactAxis
+      />
+
       <section className="panel flow-panel">
         <div className="panel-heading">
-          <div>
-            <h2>Fund flows</h2>
-            <p>Asset movements on Ethereum · available lifetime history</p>
-          </div>
+          <h2>Counterparties</h2>
+          <LedgerSearchMenu label="Search counterparties" query={query} onChange={(value) => { setQuery(value); setPage(0); setSelected(null); }} />
         </div>
-        <div className="flow-totals">
-          <div>
-            <span>Incoming</span>
-            <strong>{flowValue(incoming)}</strong>
-          </div>
-          <div>
-            <span>Outgoing</span>
-            <strong>{flowValue(outgoing)}</strong>
-          </div>
-          <div>
-            <span>Net flow</span>
-            <strong>{flowValue(incoming - outgoing)}</strong>
-          </div>
-        </div>
-        <p className="flow-note">
-          Gross token movements valued in USD. Swaps, staking and lending can
-          create both incoming and outgoing legs; these values are not profit
-          or loss. Select an amount to inspect its underlying transfers.
-          {valuation === 'partial' && ' USD totals include only movements with available prices.'}
-          {valuation === 'unavailable' && ' USD prices are unavailable for these movements.'}
-          {data.movements.some((movement) => movement.usdPriceSource === 'alchemy-daily') &&
-            ' Alchemy daily historical prices make these USD values estimates.'}
-        </p>
-        <div className="ledger-toolbar"><LedgerSearch label="Search counterparties" query={query} onChange={(value) => { setQuery(value); setPage(0); setSelected(null); }} /></div>
         <Table className="ledger-table flow-table">
-          <caption className="sr-only">
-            Incoming and outgoing fund-flow totals by counterparty
-          </caption>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Counterparty</TableHead>
-              <TableHead>Incoming</TableHead>
-              <TableHead>Outgoing</TableHead>
-              <TableHead>Total flow</TableHead>
-            </TableRow>
-          </TableHeader>
+          <caption className="sr-only">Fund flows by counterparty, valued in USD</caption>
+          <TableHeader><TableRow>
+            {['Counterparty', 'Incoming', 'Outgoing', 'Transactions', 'Share of flow'].map((label) => <TableHead key={label}>{label}</TableHead>)}
+          </TableRow></TableHeader>
           <TableBody>
-            {flows
-              .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
-              .map((f) => (
-              <TableRow key={f.name}>
-                <TableCell>
-                  <div className="flow-counterparty">
-                    <b>{f.label || shortAddress(f.name)}</b>
-                    <small>{f.label ? shortAddress(f.name) : f.interactionCount ? `${f.interactionCount.toLocaleString()} interactions` : 'Wallet address'}</small>
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <button
-                    className="flow-value-button"
-                    disabled={f.incoming === 0}
-                    aria-pressed={
-                      selected?.name === f.name && selected.direction === 'in'
-                    }
-                    onClick={() =>
-                      setSelected(
-                        selected?.name === f.name && selected.direction === 'in'
-                          ? null
-                          : { name: f.name, direction: 'in' },
-                      )
-                    }
-                  >
-                    {flowValue(f.incoming)}
-                  </button>
-                </TableCell>
-                <TableCell>
-                  <button
-                    className="flow-value-button"
-                    disabled={f.outgoing === 0}
-                    aria-pressed={
-                      selected?.name === f.name && selected.direction === 'out'
-                    }
-                    onClick={() =>
-                      setSelected(
-                        selected?.name === f.name && selected.direction === 'out'
-                          ? null
-                          : { name: f.name, direction: 'out' },
-                      )
-                    }
-                  >
-                    {flowValue(f.outgoing)}
-                  </button>
-                </TableCell>
-                <TableCell>{flowValue(f.incoming + f.outgoing)}</TableCell>
-              </TableRow>
-            ))}
-            {!flows.length && (
-              <TableRow>
-                <TableCell colSpan={4} className="ledger-empty">
-                {query.trim() ? 'No counterparties match your search.' : 'No valued fund flows were found in the available history.'}
-                </TableCell>
-              </TableRow>
-            )}
+            {flows.slice(currentPage * COUNTERPARTY_PAGE_SIZE, (currentPage + 1) * COUNTERPARTY_PAGE_SIZE).map((flow) => {
+              const count = flow.interactionCount ?? transferHashes.get(flow.name.toLowerCase())?.size;
+              return (
+                <TableRow key={flow.name}>
+                  <TableCell><div className="flow-counterparty" title={flow.name}>
+                    <b>{flow.label || 'Unlabelled'}</b><small>{shortAddress(flow.name)}</small>
+                  </div></TableCell>
+                  {(['in', 'out'] as const).map((direction) => {
+                    const value = direction === 'in' ? flow.incoming : flow.outgoing;
+                    const pressed = selected?.address === flow.name && selected.direction === direction;
+                    return <TableCell key={direction}>
+                      {value > 0 && available
+                        ? <button type="button" className="flow-value-button" aria-pressed={pressed}
+                            onClick={() => setSelected(pressed ? null : { address: flow.name, direction })}>{usd(value)}</button>
+                        : available ? usd(value) : '—'}
+                    </TableCell>;
+                  })}
+                  <TableCell title={flow.interactionCount !== undefined ? 'Provider-reported activity count' : undefined}>{count?.toLocaleString() ?? '—'}</TableCell>
+                  <TableCell>{share(flow.incoming + flow.outgoing)}</TableCell>
+                </TableRow>
+              );
+            })}
+            {!flows.length && <TableRow><TableCell colSpan={5} className="ledger-empty">
+              {term ? 'No counterparties match your search.' : 'No counterparty flows were available.'}
+            </TableCell></TableRow>}
           </TableBody>
         </Table>
-        <Pager page={currentPage} total={flows.length} onChange={setPage} />
-        <p className="flow-source">
-          {flowSource === 'nansen-counterparties'
-            ? 'Counterparty totals supplied by Nansen’s dedicated counterparty analysis.'
-            : 'Counterparty totals derived from the retrieved token movements.'}
-        </p>
+        <Pager page={currentPage} total={flows.length} pageSize={COUNTERPARTY_PAGE_SIZE} compact onChange={setPage} />
       </section>
-      {selected && (
+
+      {selected && selectedFlow && (
         <div className="flow-selection">
-          <span>
-            {selected.direction === 'in' ? 'Incoming from' : 'Outgoing to'}{' '}
-            <b>{selected.name}</b>
-          </span>
-          <button className="secondary" onClick={() => setSelected(null)}>
-            Show all flows
-          </button>
+          <span>{selected.direction === 'in' ? 'Incoming from' : 'Outgoing to'} <b>{labelFor(selectedFlow)}</b></span>
+          <button type="button" className="secondary" onClick={() => setSelected(null)}>Close transfers</button>
         </div>
       )}
-      {selected && <MovementPanel
-        key={`${selected.name}-${selected.direction}`}
-        movements={filtered}
+      {selected && selectedFlow && <MovementPanel
+        key={`${selected.address}-${selected.direction}`}
+        movements={transferDetails}
         title="Transfers behind these flows"
-        subtitle={`Showing ${selected.direction === 'in' ? 'incoming' : 'outgoing'} transfers ${selected.direction === 'in' ? 'from' : 'to'} ${selected.name}.`}
+        subtitle={`Showing available ${selected.direction === 'in' ? 'incoming transfers from' : 'outgoing transfers to'} ${labelFor(selectedFlow)}.`}
       />}
-    </>
+    </div>
   );
 }

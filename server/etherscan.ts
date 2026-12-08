@@ -319,6 +319,7 @@ function buildWalletData(
   const newest = transactions[0]?.timestamp ?? null;
   return {
     usdValuation: 'unavailable',
+    balanceSnapshotAvailable: false,
     transactions,
     movements,
     daily,

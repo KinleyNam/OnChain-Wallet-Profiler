@@ -49,7 +49,7 @@ const app = createApi(store, process.env.FRONTEND_ORIGIN, {
       etherscanKey,
       ethereumRpcUrl,
     }),
-});
+}, process.env.PROFILER_ACCESS_TOKEN?.trim());
 try {
   await app.listen({ host: process.env.API_HOST ?? '127.0.0.1', port });
   console.log(`Analysis API listening on port ${port}`);
