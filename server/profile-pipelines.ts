@@ -172,7 +172,7 @@ export function extractStakingPositions(input: {
     return transaction.protocol === 'Lido' &&
       transaction.successful === true &&
       addressIs(transaction.fromAddress, input.wallet) &&
-      /^(submit|deposit|stake|wrap)$/.test(name);
+      /^(submit|deposit|stake)$/.test(name);
   }).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
   const stakingHistory = input.historical
     .filter((row) => stakingSymbols.has(row.symbol.toLowerCase()))

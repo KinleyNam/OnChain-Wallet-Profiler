@@ -8,7 +8,7 @@ import {
 export type { ProfileResult } from './classification';
 
 export const ANALYSIS_TTL_SECONDS = 10 * 60;
-const DATA_PIPELINE_VERSION = 'nansen-etherscan-v9-lifetime';
+const DATA_PIPELINE_VERSION = 'nansen-etherscan-v10-lifetime';
 export const ETHEREUM_ADDRESS = /^0x[a-fA-F0-9]{40}$/;
 
 export type AnalysisRecord = {

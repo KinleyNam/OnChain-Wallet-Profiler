@@ -1,4 +1,6 @@
 import Fastify, { type FastifyReply } from 'fastify';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createProfilePdf } from './profile-pdf';
 import {
   ANALYSIS_TTL_SECONDS,
   ETHEREUM_ADDRESS,
@@ -62,9 +64,15 @@ export function createApi(store: AnalysisStore, allowedOrigin: string | undefine
   idFor: (address: string, periodDays: number) => string;
   create: (address: string, periodDays: number) => Promise<AnalysisRecord>;
   getAccountType?: (address: string) => Promise<'externally-owned-account' | 'smart-contract'>;
-}) {
+}, accessToken?: string) {
   const app = Fastify({ logger: false, bodyLimit: 16 * 1024 });
-  const inFlight = new Map<string, Promise<AnalysisRecord>>();
+  const digest = (value: string) => createHash('sha256').update(value).digest();
+  const expectedToken = accessToken ? digest(`Bearer ${accessToken}`) : null;
+  const inFlight = new Map<string, Promise<AnalysisRecord | null>>();
+  const analysisRequests = new Map<string, { count: number; expires: number }>();
+  const maxConcurrentAnalyses = 3;
+  const analysesPerMinute = 10;
+  let nextQuotaCleanup = 0;
 
   app.addHook('onRequest', async (request, reply) => {
     const origin = request.headers.origin;
@@ -72,10 +80,18 @@ export function createApi(store: AnalysisStore, allowedOrigin: string | undefine
       reply.header('Access-Control-Allow-Origin', origin);
       reply.header('Vary', 'Origin');
       reply.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      reply.header('Access-Control-Allow-Headers', 'Content-Type');
+      reply.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     }
     if (request.method === 'OPTIONS') {
-      reply.code(origin && allowedOrigin && origin !== allowedOrigin ? 403 : 204).send();
+      return reply.code(origin && allowedOrigin && origin !== allowedOrigin ? 403 : 204).send();
+    }
+    if (request.url.startsWith('/api/v1/analyses')) {
+      if (origin && allowedOrigin && origin !== allowedOrigin) {
+        return reply.code(403).send({ error: 'This origin is not allowed.' });
+      }
+      if (expectedToken && !timingSafeEqual(expectedToken, digest(request.headers.authorization ?? ''))) {
+        return reply.code(401).send({ code: 'ACCESS_TOKEN_REQUIRED', error: 'Enter the profiler access token to continue.' });
+      }
     }
   });
 
@@ -133,42 +149,66 @@ export function createApi(store: AnalysisStore, allowedOrigin: string | undefine
     return { status: ready ? 'healthy' : 'unavailable', redis: ready ? 'connected' : 'unavailable' };
   });
 
-  app.post('/api/v1/analyses', async (request, reply) => {
-    const body = request.body as { address?: unknown } | null;
-    const address = typeof body?.address === 'string' ? body.address.trim() : '';
+  async function runAnalysis(address: string, force: boolean, ip: string, reply: FastifyReply) {
     const periodDays = lifetimeDays();
-    if (!ETHEREUM_ADDRESS.test(address)) {
-      reply.code(400);
-      return { error: 'Provide a valid Ethereum wallet address.' };
-    }
-    if (provider.getAccountType) {
-      const accountType = await provider.getAccountType(address);
-      if (accountType === 'smart-contract') {
-        reply.code(422);
-        return {
-          code: 'SMART_CONTRACT_ADDRESS',
-          accountType,
-          error: 'This address is a smart contract. Behavioral wallet analysis is only available for externally owned accounts.',
-        };
-      }
-    }
     const id = provider.idFor(address, periodDays);
-    const existing = await store.get(id);
+    const existing = force ? null : await store.get(id);
     if (existing) return { ...summary(reconcileWalletAnalysis(existing)), reused: true };
+    const now = Date.now();
+    if (now >= nextQuotaCleanup) {
+      for (const [key, entry] of analysisRequests) {
+        if (entry.expires <= now) analysisRequests.delete(key);
+      }
+      nextQuotaCleanup = now + 60_000;
+    }
+    const savedQuota = analysisRequests.get(ip);
+    const quota = savedQuota && savedQuota.expires > now ? savedQuota : { count: 0, expires: now + 60_000 };
+    if (quota.count >= analysesPerMinute) {
+      return reply.header('Retry-After', String(Math.ceil((quota.expires - now) / 1000)))
+        .code(429).send({ error: 'Too many analysis requests. Try again shortly.' });
+    }
+    quota.count++;
+    analysisRequests.set(ip, quota);
     let task = inFlight.get(id);
     const reusedInFlight = Boolean(task);
     if (!task) {
-      task = provider.create(address, periodDays)
-        .then(async (record) => {
-          await store.put(record, ANALYSIS_TTL_SECONDS);
-          return record;
-        })
-        .finally(() => inFlight.delete(id));
+      if (inFlight.size >= maxConcurrentAnalyses) {
+        return reply.header('Retry-After', '10').code(429).send({ error: 'Analysis capacity is temporarily full. Try again shortly.' });
+      }
+      task = Promise.resolve().then(async () => {
+        if (await provider.getAccountType?.(address) === 'smart-contract') {
+          return null;
+        }
+        const record = await provider.create(address, periodDays);
+        await store.put(record, ANALYSIS_TTL_SECONDS);
+        return record;
+      }).finally(() => inFlight.delete(id));
       inFlight.set(id, task);
     }
     const record = await task;
+    if (!record) {
+      return reply.code(422).send({
+        code: 'SMART_CONTRACT_ADDRESS',
+        accountType: 'smart-contract',
+        error: 'This address is a smart contract. Behavioral wallet analysis is only available for externally owned accounts.',
+      });
+    }
     reply.code(201);
     return { ...summary(record), reused: reusedInFlight };
+  }
+
+  app.post('/api/v1/analyses', async (request, reply) => {
+    const body = request.body as { address?: unknown } | null;
+    const address = typeof body?.address === 'string' ? body.address.trim() : '';
+    if (!ETHEREUM_ADDRESS.test(address)) {
+      return reply.code(400).send({ error: 'Provide a valid Ethereum wallet address.' });
+    }
+    return runAnalysis(address, false, request.ip, reply);
+  });
+
+  app.post<{ Params: IdParams }>('/api/v1/analyses/:analysisId/refresh', async (request, reply) => {
+    const record = await getRecord(request.params.analysisId, reply);
+    if (record) return runAnalysis(record.address, true, request.ip, reply);
   });
 
   app.get<{ Params: IdParams }>('/api/v1/analyses/:analysisId', async (request, reply) => {
@@ -182,6 +222,17 @@ export function createApi(store: AnalysisStore, allowedOrigin: string | undefine
   app.get<{ Params: IdParams }>('/api/v1/analyses/:analysisId/data', async (request, reply) => {
     const record = await getRecord(request.params.analysisId, reply);
     if (record) return { analysis: summary(record), wallet: record.data };
+  });
+  app.get<{ Params: IdParams }>('/api/v1/analyses/:analysisId/activity', async (request, reply) => {
+    const record = await getRecord(request.params.analysisId, reply);
+    if (record) return {
+      start: record.data.start,
+      asOf: record.data.asOf,
+      transactionCount: record.data.transactions.length,
+      activeDays: record.data.daily.filter((count) => count > 0).length,
+      daily: record.data.daily,
+      transactionCoverage: record.data.transactionCoverage,
+    };
   });
   app.get<{ Params: IdParams }>('/api/v1/analyses/:analysisId/balances', async (request, reply) => {
     const record = await getRecord(request.params.analysisId, reply);
@@ -251,11 +302,15 @@ export function createApi(store: AnalysisStore, allowedOrigin: string | undefine
     const record = await getRecord(request.params.analysisId, reply);
     if (record) return { source: record.source, status: record.data.transactionCoverage?.complete === false ? 'transaction-limit-reached' : 'retrieved-pages', transactionCoverage: record.data.transactionCoverage, recordCount: record.data.transactions.length, periodDays: record.periodDays, asOf: record.data.asOf, providerDataCutoff: record.providerDataCutoff };
   });
-  app.get<{ Params: IdParams }>('/api/v1/analyses/:analysisId/export', async (request, reply) => {
+  app.get<{ Params: IdParams; Querystring: { format?: string } }>('/api/v1/analyses/:analysisId/export', async (request, reply) => {
+    const format = request.query.format ?? 'json';
+    if (format !== 'json' && format !== 'pdf') return reply.code(400).send({ error: 'Export format must be json or pdf.' });
     const record = await getRecord(request.params.analysisId, reply);
     if (record) {
-      reply.header('Content-Disposition', `attachment; filename="wallet-profile-${record.analysisId}.json"`);
-      return { ...record, riskIndicators: calculateIndicators(record.data) };
+      const riskIndicators = calculateIndicators(record.data);
+      reply.header('Content-Disposition', `attachment; filename="wallet-profile-${record.analysisId}.${format}"`);
+      if (format === 'pdf') return reply.type('application/pdf').send(await createProfilePdf(record, riskIndicators));
+      return { ...record, riskIndicators };
     }
   });
 

@@ -2,6 +2,18 @@
 
 The backend serves Ethereum wallet analyses at `/api/v1` on port 3001. Nansen and Etherscan are queried independently so a failed provider does not discard successful results from the other. Nansen supplies detailed activity, historical balances, and current DeFi positions. Etherscan supplies lifetime Ethereum transactions plus ERC-20 transfer history. Alchemy verifies Nansen transaction receipts and supplies daily historical prices for movements that the selected provider did not value. Unpriced positive transfers remain marked unavailable rather than appearing as confirmed $0 movements. Completed snapshots are cached in Redis for 10 minutes.
 
+## Activity, refresh and export
+
+- `GET /api/v1/analyses/:id/activity` returns daily UTC transaction counts, the snapshot dates, and transaction coverage.
+- `POST /api/v1/analyses/:id/refresh` reruns a saved analysis. If the refresh fails, the previous snapshot remains available until its normal expiry.
+- `GET /api/v1/analyses/:id/export` exports the full snapshot as JSON. Add `?format=pdf` for a PDF summary of the profile, evidence, and activity indicators.
+
+New and refreshed analyses are limited to 10 requests per IP per minute and three concurrent analyses per API process. Cached lookups can still return results immediately. Behind a reverse proxy, configure the ingress to preserve per-client limits or apply equivalent throttling there.
+
+Set `PROFILER_ACCESS_TOKEN` in the backend environment to require a shared access token for analysis routes. The frontend prompts for the token when needed and keeps it in memory for the open page. Use a random value, configure `FRONTEND_ORIGIN` to the frontend's exact origin, and terminate HTTPS at the production hosting layer. `/api/v1/health` remains available to the host's health checks.
+
+Run `npm run check` locally for lint, the fixture-based API tests, and the production build. The fixture tests require no provider keys or Redis connection.
+
 ## Local setup
 
 1. Start a local Redis instance or create a Redis Cloud database.

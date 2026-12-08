@@ -10,6 +10,8 @@
     "build": "tsc --noEmit && vite build",
     "start": "vite preview --host localhost --port 3000 --strictPort",
     "lint": "oxlint",
+    "test:api": "node --import tsx --test server/ca4.test.ts",
+    "check": "npm run lint && npm run test:api && npm run build",
     "format": "oxfmt",
     "dev:api": "tsx watch server/index.ts",
     "start:api": "tsx server/index.ts"
@@ -22,6 +24,7 @@
     "dotenv": "^18.0.2",
     "fastify": "^5.12.5",
     "lucide-react": "1.31.0",
+    "pdf-lib": "^1.17.1",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "recharts": "3.8.0",

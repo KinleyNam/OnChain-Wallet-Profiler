@@ -1,7 +1,8 @@
-import type { WalletData } from '../lib/wallet-data';
+import type { RiskIndicators, WalletData } from '../lib/wallet-data';
 
-export function calculateIndicators(data: WalletData) {
+export function calculateIndicators(data: WalletData): RiskIndicators {
   const count = data.transactions.length;
+  const enoughRepetitionSamples = count >= 5;
   const times = data.transactions
     .map((transaction) => Date.parse(transaction.timestamp))
     .sort((a, b) => a - b);
@@ -12,15 +13,19 @@ export function calculateIndicators(data: WalletData) {
   }
 
   let rapidMovements = 0;
+  let hasMovementSamples = false;
   const lastIncoming = new Map<string, number>();
   [...data.movements]
     .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
     .forEach((movement) => {
       const time = Date.parse(movement.timestamp);
+      const assetId = movement.tokenAddress?.toLowerCase() || (movement.token === 'ETH' ? 'native:eth' : null);
+      if (!assetId || !Number.isFinite(time) || movement.amount <= 0) return;
+      hasMovementSamples = true;
       if (movement.direction === 'in') {
-        lastIncoming.set(movement.token, time);
+        lastIncoming.set(assetId, time);
       } else {
-        const previous = lastIncoming.get(movement.token);
+        const previous = lastIncoming.get(assetId);
         if (previous !== undefined && time - previous <= 10 * 60 * 1000) rapidMovements++;
       }
     });
@@ -52,13 +57,17 @@ export function calculateIndicators(data: WalletData) {
   const repeatedMinuteShare = count ? Math.max(...minuteCounts) / count : 0;
 
   const signals = [
-    { name: 'Transaction burst', detected: burst >= 8, value: `${burst} transactions in the busiest 10-minute window` },
-    { name: 'Rapid movement of received funds', detected: rapidMovements >= 3, value: `${rapidMovements} outgoing transfers within 10 minutes of receiving the same asset` },
-    { name: 'Counterparty concentration', detected: concentration >= 0.65, value: `${Math.round(concentration * 100)}% linked to the largest counterparty group` },
-    { name: 'Daily volume increase', detected: volumeSpike >= 3, value: `${volumeSpike.toFixed(1)}× the average daily volume at the peak` },
-    { name: 'Repetitive transaction pattern', detected: repeatedTypeShare >= 0.7, value: `${mostRepeatedType[0]} represents ${Math.round(repeatedTypeShare * 100)}% of transactions` },
-    { name: 'Repeated transaction timing', detected: repeatedMinuteShare >= 0.25, value: `${Math.round(repeatedMinuteShare * 100)}% share at the most repeated minute` },
+    { name: 'Transaction burst', detected: burst >= 8, assessed: count > 0, value: `${burst} transactions in the busiest 10-minute window` },
+    { name: 'Rapid movement of received funds', detected: rapidMovements >= 3, assessed: hasMovementSamples, value: `${rapidMovements} outgoing transfers within 10 minutes of receiving the same asset` },
+    { name: 'Counterparty concentration', detected: concentration >= 0.65, assessed: totalFlow > 0, value: `${Math.round(concentration * 100)}% linked to the largest counterparty group` },
+    { name: 'Daily volume increase', detected: volumeSpike >= 3, assessed: averageVolume > 0, value: `${volumeSpike.toFixed(1)}× the average daily volume at the peak` },
+    { name: 'Repetitive transaction pattern', detected: enoughRepetitionSamples && repeatedTypeShare >= 0.7, assessed: enoughRepetitionSamples, value: enoughRepetitionSamples ? `${mostRepeatedType[0]} represents ${Math.round(repeatedTypeShare * 100)}% of transactions` : 'At least 5 transactions are required' },
+    { name: 'Repeated transaction timing', detected: enoughRepetitionSamples && repeatedMinuteShare >= 0.25, assessed: enoughRepetitionSamples, value: enoughRepetitionSamples ? `${Math.round(repeatedMinuteShare * 100)}% share at the most repeated minute` : 'At least 5 transactions are required' },
   ];
   const score = Math.round((signals.filter((signal) => signal.detected).length / signals.length) * 100);
-  return { score, band: score >= 60 ? 'High' : score >= 30 ? 'Moderate' : 'Low', signals };
+  return {
+    score,
+    band: score >= 60 ? 'High' : score >= 30 ? 'Moderate' : 'Low',
+    signals,
+  };
 }
