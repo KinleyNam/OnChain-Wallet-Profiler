@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: onchain-wallet-profiler-api
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm run start:api
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_VERSION
+        value: '22'
+      - key: API_HOST
+        value: 0.0.0.0
+      - key: REDIS_URL
+        fromService:
+          name: onchain-wallet-profiler-cache
+          type: keyvalue
+          property: connectionString
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: PROFILER_ACCESS_TOKEN
+        generateValue: true
+      - key: NANSEN_API_KEY1
+        sync: false
+      - key: ETHERSCAN_API_KEY
+        sync: false
+      - key: ETHEREUM_RPC_URL
+        sync: false
+
+  - type: keyvalue
+    name: onchain-wallet-profiler-cache
+    plan: free
+    ipAllowList: []
