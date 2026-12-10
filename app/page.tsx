@@ -193,7 +193,9 @@ export default function Home() {
   useEffect(() => {
     if (!address) return;
     const controller = new AbortController();
-    loadWalletAnalysis(address, controller.signal)
+    // Allow time for the five-minute retrieval window and verification.
+    const deadline = AbortSignal.timeout(375_000);
+    loadWalletAnalysis(address, AbortSignal.any([controller.signal, deadline]))
       .then((result) => {
         if (controller.signal.aborted) return;
         setWalletData(result.wallet);
@@ -212,7 +214,8 @@ export default function Home() {
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
-        setServiceError(cause instanceof Error ? cause.message : 'The analysis service is unavailable.');
+        setServiceError(deadline.aborted ? 'The analysis took too long to respond. Try again shortly.' :
+          cause instanceof Error ? cause.message : 'The analysis service is unavailable.');
         setServiceErrorCode(cause instanceof AnalysisApiError ? cause.code ?? '' : '');
       });
     return () => controller.abort();
@@ -492,7 +495,7 @@ export default function Home() {
           )}
           {walletData.transactionCoverage?.complete === false && (
             <p className="provenance">
-              Transaction limit reached. This analysis uses {walletData.transactionCoverage.fetched.toLocaleString()} fetched transactions
+              {walletData.transactionCoverage.timedOut ? 'Transaction retrieval timed out.' : 'Transaction limit reached.'} This analysis uses {walletData.transactionCoverage.fetched.toLocaleString()} fetched transactions
               and other available wallet data. Transaction totals and activity charts are partial;
               profile scores use the available verified activity and existing scoring rules.
             </p>

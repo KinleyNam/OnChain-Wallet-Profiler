@@ -35,6 +35,7 @@
     "hooks/**/*.ts",
     "lib/**/*.ts",
     "server/**/*.ts",
+    "testcases/**/*.ts",
     "vite.config.ts"
   ],
   "exclude": [

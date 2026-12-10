@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type CSSProperties, type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Activity, ArrowDownUp, ArrowRight, ArrowUpRight, BarChart3, BookOpen,
   Clock3, FileJson, Layers3, MoonStar, Repeat2,
@@ -43,6 +43,23 @@ const signalCards = [
   { icon: Layers3, title: 'Protocol interactions', detail: 'Named transactions and their evidence' },
   { icon: Waves, title: 'Counterparty flows', detail: 'Priced incoming and outgoing transfers' },
 ].map((card, index) => ({ ...card, delay: index * 110 }));
+
+function tiltSignalCard(event: ReactPointerEvent<HTMLDivElement>) {
+  if (event.pointerType !== 'mouse' && event.pointerType !== 'pen') return;
+  const card = event.currentTarget;
+  const bounds = card.getBoundingClientRect();
+  const x = Math.min(1, Math.max(0, (event.clientX - bounds.left) / bounds.width));
+  const y = Math.min(1, Math.max(0, (event.clientY - bounds.top) / bounds.height));
+  card.style.setProperty('--signal-tilt-x', `${(0.5 - y) * 16}deg`);
+  card.style.setProperty('--signal-tilt-y', `${(x - 0.5) * 18}deg`);
+  card.style.setProperty('--signal-light-x', `${x * 100}%`);
+  card.style.setProperty('--signal-light-y', `${y * 100}%`);
+  card.dataset.tilting = '';
+}
+
+function resetSignalCard(event: ReactPointerEvent<HTMLDivElement>) {
+  delete event.currentTarget.dataset.tilting;
+}
 
 const processSteps = [
   { icon: ScanSearch, title: 'Paste an address', detail: 'Enter any Ethereum wallet address to begin.' },
@@ -232,15 +249,19 @@ function WalletPreview() {
   );
 }
 
-function ProcessCube({ phase }: { phase: number }) {
-  const cube = (x: number, y: number, z: number, className = '') => {
+function ProcessCube({ progress, activeStep }: { progress: number; activeStep: number }) {
+  const arrive = Math.min(1, progress);
+  const drop = Math.max(0, Math.min(1, progress - 1));
+  const settle = Math.max(0, progress - 2);
+
+  const cube = (x: number, y: number, z: number, offset = 0, opacity = 1) => {
     const centerX = 180 + (x - y) * 58;
     const centerY = 126 + (x + y) * 30 - z * 66;
     const top = `${centerX},${centerY} ${centerX + 58},${centerY + 30} ${centerX},${centerY + 60} ${centerX - 58},${centerY + 30}`;
     const left = `${centerX - 58},${centerY + 30} ${centerX},${centerY + 60} ${centerX},${centerY + 126} ${centerX - 58},${centerY + 96}`;
     const right = `${centerX + 58},${centerY + 30} ${centerX},${centerY + 60} ${centerX},${centerY + 126} ${centerX + 58},${centerY + 96}`;
     return (
-      <g className={`cube-cell ${className}`} key={`${x}-${y}-${z}-${className}`}>
+      <g key={`${x}-${y}-${z}`} transform={`translate(0 ${offset})`} opacity={opacity}>
         <polygon className="cube-face cube-face-top" points={top} />
         <polygon className="cube-face cube-face-left" points={left} />
         <polygon className="cube-face cube-face-right" points={right} />
@@ -254,71 +275,100 @@ function ProcessCube({ phase }: { phase: number }) {
   ] as const;
 
   return (
-    <svg className={`process-cube cube-phase-${phase}`} viewBox="0 0 360 390" aria-labelledby="process-cube-title">
-      <title id="process-cube-title">Analysis process animation, step {phase + 1} of 4</title>
-      <g className="cube-stack">
+    <svg className="process-cube" viewBox="0 0 360 360" aria-labelledby="process-cube-title">
+      <title id="process-cube-title">Analysis process animation, step {activeStep + 1} of {processSteps.length}</title>
+      <g>
         {fixedCubes.map(([x, y, z]) => cube(x, y, z))}
-        {cube(1, 1, 0, 'cube-cell-bottom-moving')}
-        {cube(1, 1, 1, 'cube-cell-top-moving')}
+        {cube(1, 1, 0, drop * 92, 1 - drop ** 2)}
+        {cube(1, 1, 1, (arrive - 1) * 58 + settle * 66, arrive)}
       </g>
     </svg>
   );
 }
 
-function ProcessStepList({ activeStep, onSelect }: { activeStep: number; onSelect: (step: number) => void }) {
-  const list = useRef<HTMLOListElement>(null);
-  const indicator = useRef<HTMLSpanElement>(null);
-  const previousStep = useRef(activeStep);
-  const animation = useRef<Animation | undefined>(undefined);
+function ProcessWalkthrough() {
+  const stage = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const steps = useRef<(HTMLLIElement | null)[]>([]);
+  const [progress, setProgress] = useState(0);
+  const activeStep = Math.round(progress);
+
+  function readingLine() {
+    const height = window.innerHeight;
+    if (!window.matchMedia('(max-width: 760px)').matches) return height / 2;
+    const stageHeight = stage.current?.offsetHeight ?? 0;
+    return Math.min(height * .85, stageHeight + (height - stageHeight) * .3);
+  }
 
   useLayoutEffect(() => {
-    const rows = list.current;
-    const bar = indicator.current;
-    const row = rows?.children[activeStep];
-    if (!rows || !bar || !(row instanceof HTMLElement)) return;
+    const stepList = list.current;
+    const rows = steps.current.filter((row) => row !== null);
+    if (!stepList || rows.length !== processSteps.length) return;
 
-    const priorStep = previousStep.current;
-    previousStep.current = activeStep;
-    const position = () => ({ top: `${row.offsetTop}px`, height: `${row.offsetHeight}px` });
-    const move = () => {
-      const target = position();
-      if (bar.style.top === target.top && bar.style.height === target.height) return;
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let frame: number | undefined;
+    const update = () => {
+      frame = undefined;
+      const position = readingLine() - stepList.getBoundingClientRect().top;
+      const centers = rows.map((row) => row.offsetTop + row.offsetHeight / 2);
+      const next = centers.findIndex((center) => center >= position);
+      let progress = rows.length - 1;
+      if (next === 0) progress = 0;
+      if (next > 0) {
+        const previous = next - 1;
+        progress = previous + (position - centers[previous]) / (centers[next] - centers[previous]);
+      }
+      if (motion.matches) progress = Math.round(progress);
 
-      animation.current?.cancel();
-      Object.assign(bar.style, target);
+      setProgress(progress);
     };
+    const schedule = () => { frame ??= window.requestAnimationFrame(update); };
+    const resizeObserver = new ResizeObserver(schedule);
+    resizeObserver.observe(stepList);
+    if (stage.current) resizeObserver.observe(stage.current);
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule);
+    motion.addEventListener('change', schedule);
+    update();
+    return () => {
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+      resizeObserver.disconnect();
+      window.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+      motion.removeEventListener('change', schedule);
+    };
+  }, []);
 
-    const currentStyle = getComputedStyle(bar);
-    const start = { top: currentStyle.top, height: currentStyle.height, opacity: currentStyle.opacity };
-    move();
-
-    if (priorStep !== activeStep && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      const end = { ...position(), opacity: 1 };
-      const wrapsToFirst = priorStep === processSteps.length - 1 && activeStep === 0;
-      animation.current = wrapsToFirst
-        ? bar.animate([start, { ...start, opacity: 0 }, { ...end, opacity: 0 }, end], { duration: 450, easing: 'ease-in-out' })
-        : bar.animate([start, end], { duration: 400, easing: 'ease-in-out' });
-    }
-
-    const resizeObserver = new ResizeObserver(move);
-    for (const step of rows.children) resizeObserver.observe(step);
-    return () => resizeObserver.disconnect();
-  }, [activeStep]);
+  function goToStep(index: number) {
+    const row = steps.current[index]?.getBoundingClientRect();
+    if (!row) return;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollBy({ top: row.top + row.height / 2 - readingLine(), behavior: reduceMotion ? 'instant' : 'smooth' });
+  }
 
   return (
-    <div className="process-step-list" data-reveal="right">
-      <span className="process-step-indicator" ref={indicator} aria-hidden="true" />
-      <ol aria-label="Wallet analysis process" ref={list}>
-        {processSteps.map(({ icon: Icon, title, detail }, index) => (
-          <li className={activeStep === index ? 'is-active' : ''} key={title}>
-            <button type="button" aria-pressed={activeStep === index} onClick={() => onSelect(index)}>
-              <span className="step-icon"><Icon size={24} strokeWidth={1.8} aria-hidden="true" /></span>
-              <span><span className="step-title">{title}</span><span className="step-detail">{detail}</span></span>
-            </button>
-          </li>
-        ))}
-      </ol>
-    </div>
+    <section className="landing-wrap landing-steps" id="how-it-works">
+      <div className="steps-copy" ref={stage}>
+        <div><span className="eyebrow">How it works</span><h2>From address to<br />evidence.</h2><p>Available records are gathered, checked and scored before the result is shown.</p></div>
+        <ProcessCube progress={progress} activeStep={activeStep} />
+      </div>
+      <div className="process-step-list" ref={list}>
+        <ol aria-label="Wallet analysis process">
+          {processSteps.map(({ icon: Icon, title, detail }, index) => {
+            const distance = Math.min(1, Math.abs(index - progress));
+            const blur = (3 * distance ** 1.5).toFixed(2);
+            return (
+              <li className={activeStep === index ? 'is-active' : ''} key={title} ref={(row) => { steps.current[index] = row; }}>
+                <button type="button" aria-current={activeStep === index ? 'step' : undefined} onClick={() => goToStep(index)} style={{ '--step-blur': `${blur}px` } as CSSProperties}>
+                  <span className="step-icon"><Icon size={24} strokeWidth={1.8} aria-hidden="true" /></span>
+                  <span><span className="step-title">{title}</span><span className="step-detail">{detail}</span></span>
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+    </section>
   );
 }
 
@@ -343,27 +393,87 @@ function LandingGlow() {
   return <div className="landing-glow" ref={glow} aria-hidden="true" />;
 }
 
+function ProfileMarquee() {
+  const viewport = useRef<HTMLDivElement>(null);
+  const track = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const container = viewport.current;
+    const belt = track.current;
+    if (!container || !belt) return;
+
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let frame = 0;
+    let hovered = window.matchMedia('(any-hover: hover)').matches && container.matches(':hover');
+    let rate = 1;
+
+    function easeSpeed(target: number) {
+      window.cancelAnimationFrame(frame);
+      const [animation] = belt?.getAnimations() ?? [];
+      if (!animation || rate === target) return;
+
+      const start = rate;
+      const startedAt = performance.now();
+      function update(now: number) {
+        const elapsed = Math.max(0, Math.min(1, (now - startedAt) / 650));
+        const eased = elapsed * elapsed * (3 - 2 * elapsed);
+        rate = start + (target - start) * eased;
+        animation.updatePlaybackRate(rate);
+        if (elapsed < 1) frame = window.requestAnimationFrame(update);
+      }
+      frame = window.requestAnimationFrame(update);
+    }
+
+    const enter = (event: PointerEvent) => {
+      if (event.pointerType !== 'mouse' && event.pointerType !== 'pen') return;
+      hovered = true;
+      if (!motion.matches) easeSpeed(0);
+    };
+    const leave = () => {
+      hovered = false;
+      if (!motion.matches) easeSpeed(1);
+    };
+    const syncMotion = () => {
+      window.cancelAnimationFrame(frame);
+      rate = 1;
+      if (!motion.matches && hovered) easeSpeed(0);
+    };
+
+    container.addEventListener('pointerenter', enter);
+    container.addEventListener('pointerleave', leave);
+    motion.addEventListener('change', syncMotion);
+    syncMotion();
+    return () => {
+      window.cancelAnimationFrame(frame);
+      container.removeEventListener('pointerenter', enter);
+      container.removeEventListener('pointerleave', leave);
+      motion.removeEventListener('change', syncMotion);
+    };
+  }, []);
+
+  const cards = profiles.map(({ icon: Icon, title, detail }) => (
+    <article key={title}>
+      <span className="profile-card-icon"><Icon size={28} strokeWidth={1.7} aria-hidden="true" /></span>
+      <div><h3>{title}</h3><p>{detail}</p></div>
+    </article>
+  ));
+
+  return (
+    <div className="profile-marquee">
+      <div className="profile-marquee-window" ref={viewport}>
+        <div className="profile-marquee-track" ref={track}>
+          <div className="profile-card-grid">{cards}</div>
+          <div className="profile-card-grid profile-marquee-copy" aria-hidden="true">{cards}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Landing() {
   const landingMain = useRef<HTMLElement>(null);
   const [address, setAddress] = useState('');
   const [error, setError] = useState('');
-  const [activeStep, setActiveStep] = useState(0);
-  useEffect(() => {
-    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    let timer: number | undefined;
-    const scheduleNextStep = () => {
-      window.clearTimeout(timer);
-      if (!motion.matches) {
-        timer = window.setTimeout(() => setActiveStep((activeStep + 1) % processSteps.length), 5000);
-      }
-    };
-    scheduleNextStep();
-    motion.addEventListener('change', scheduleNextStep);
-    return () => {
-      window.clearTimeout(timer);
-      motion.removeEventListener('change', scheduleNextStep);
-    };
-  }, [activeStep]);
   useEffect(() => {
     const page = landingMain.current;
     if (!page) return;
@@ -518,27 +628,21 @@ export default function Landing() {
             {[signalCards.slice(0, 4), signalCards.slice(4, 7), signalCards.slice(7)].map((row, index) => (
               <div className={`landing-signal-row landing-signal-row-${index + 1}`} key={index}>
                 {row.map(({ icon: Icon, title, detail, delay }) => (
-                  <article className="landing-signal-card" key={title} style={{ animationDelay: `${delay}ms` }}>
-                    <span className="landing-signal-icon"><Icon size={25} strokeWidth={1.8} aria-hidden="true" /></span>
-                    <div><h3>{title}</h3><p>{detail}</p></div>
-                  </article>
+                  <div className="landing-signal-slot" key={title} style={{ animationDelay: `${delay}ms` }} onPointerMove={tiltSignalCard} onPointerLeave={resetSignalCard} onPointerCancel={resetSignalCard}>
+                    <article className="landing-signal-card">
+                      <span className="landing-signal-icon"><Icon size={25} strokeWidth={1.8} aria-hidden="true" /></span>
+                      <div><h3>{title}</h3><p>{detail}</p></div>
+                    </article>
+                  </div>
                 ))}
               </div>
             ))}
           </div>
         </section>
-        <section className="landing-wrap landing-steps" id="how-it-works">
-          <div className="steps-copy" data-reveal="left">
-            <div><span className="eyebrow">How it works</span><h2>From address to<br />evidence.</h2><p>Available records are gathered, checked and scored before the result is shown.</p></div>
-            <ProcessCube phase={activeStep} />
-          </div>
-          <ProcessStepList activeStep={activeStep} onSelect={setActiveStep} />
-        </section>
+        <ProcessWalkthrough />
         <section className="landing-wrap landing-profiles" id="profiles">
           <div className="section-intro"><span>Behavioral profiles</span><h2>Five profiles. Defined rules.</h2><p>A profile is assigned only when its inputs can be verified. Missing inputs stay visible.</p></div>
-          <div className="profile-card-grid">
-            {profiles.map(({ icon: Icon, title, detail }) => <article key={title} data-reveal="left"><span className="profile-card-icon"><Icon size={28} strokeWidth={1.7} /></span><div><h3>{title}</h3><p>{detail}</p></div></article>)}
-          </div>
+          <ProfileMarquee />
         </section>
         <section className="landing-wrap landing-risk" id="risk">
           <div className="section-intro"><span>Activity indicators</span><h2>An activity band, not a verdict.</h2><p>The score is the share of six behavioral signals detected. It is not a fraud, sanction, credit, or investment-risk rating.</p></div>

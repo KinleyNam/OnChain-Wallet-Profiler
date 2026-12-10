@@ -137,8 +137,9 @@ async function request<T>(
   key: NansenClient,
   endpoint: string,
   payload: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<Page<T>> {
-  const response = await key.request(`${API}/${endpoint}`, payload, endpoint);
+  const response = await key.request(`${API}/${endpoint}`, payload, endpoint, signal);
   const result: unknown = await response.json();
   if (
     !result ||
@@ -155,8 +156,9 @@ async function requestJson<T>(
   key: NansenClient,
   url: string,
   payload: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const response = await key.request(url, payload, 'enrichment');
+  const response = await key.request(url, payload, 'enrichment', signal);
   return (await response.json()) as T;
 }
 
@@ -164,7 +166,7 @@ async function allPages<T>(
   key: NansenClient,
   endpoint: keyof typeof PAGINATION,
   body: Record<string, unknown>,
-  onLimit?: () => void,
+  signal?: AbortSignal,
 ) {
   const { perPage, maxPages } = PAGINATION[endpoint];
   const rows: T[] = [];
@@ -172,17 +174,13 @@ async function allPages<T>(
     const response = await request<T>(key, endpoint, {
       ...body,
       pagination: { page, per_page: perPage },
-    });
+    }, signal);
     rows.push(...response.data);
     if (
       response.pagination?.is_last_page === true ||
       (response.pagination?.is_last_page === undefined && response.data.length < perPage)
     )
       return rows;
-  }
-  if (onLimit) {
-    onLimit();
-    return rows;
   }
   throw new Error(
     `Nansen ${endpoint} exceeded the ${maxPages * perPage}-record retrieval limit; analysis was not saved.`,
@@ -194,8 +192,8 @@ async function transactionPages(
   address: string,
   from: string,
   to: string,
-  onLimit: () => void,
-): Promise<NansenTransaction[]> {
+  signal?: AbortSignal,
+) {
   const { perPage, maxPages } = PAGINATION.transactions;
   const body = { address, chain: 'ethereum', hide_spam_token: true };
   const fetchRange = async (
@@ -205,11 +203,17 @@ async function transactionPages(
   ) => {
     const rows: NansenTransaction[] = [];
     for (let page = 1; budget.pages < maxPages; page++) {
-      const response = await request<NansenTransaction>(key, 'transactions', {
-        ...body,
-        date: { from: rangeFrom, to: rangeTo },
-        pagination: { page, per_page: perPage },
-      });
+      let response: Page<NansenTransaction>;
+      try {
+        response = await request<NansenTransaction>(key, 'transactions', {
+          ...body,
+          date: { from: rangeFrom, to: rangeTo },
+          pagination: { page, per_page: perPage },
+        }, signal);
+      } catch (error) {
+        if (signal?.aborted) return { rows, complete: false, timedOut: true };
+        throw error;
+      }
       budget.pages++;
       rows.push(...response.data);
       if (response.pagination?.is_last_page === true ||
@@ -225,7 +229,7 @@ async function transactionPages(
   const fetchAdaptive = async (
     rangeFrom: string,
     rangeTo: string,
-  ): Promise<{ rows: NansenTransaction[]; complete: boolean }> => {
+  ): Promise<{ rows: NansenTransaction[]; complete: boolean; timedOut?: boolean }> => {
     if (budget.pages >= maxPages) return { rows: [], complete: false };
     const before = budget.pages;
     try {
@@ -244,18 +248,17 @@ async function transactionPages(
       const newer = await fetchAdaptive(date(olderEnd + DAY), rangeTo);
       if (!newer.complete) return newer;
       const older = await fetchAdaptive(rangeFrom, date(olderEnd));
-      return { rows: [...newer.rows, ...older.rows], complete: older.complete };
+      return { ...older, rows: [...newer.rows, ...older.rows] };
     }
   };
-  const result = await fetchAdaptive(from, to);
-  if (!result.complete) onLimit();
-  return result.rows;
+  return fetchAdaptive(from, to);
 }
 
 async function allDexPages(
   key: NansenClient,
   body: Record<string, unknown>,
   onLimit: () => void,
+  signal?: AbortSignal,
 ): Promise<NansenDexTrade[]> {
   const rows: NansenDexTrade[] = [];
   const perPage = 1000;
@@ -264,7 +267,7 @@ async function allDexPages(
     const response = await requestJson<Page<NansenDexTrade>>(key, DEX_API, {
       ...body,
       pagination: { page, per_page: perPage },
-    });
+    }, signal);
     rows.push(...response.data);
     if (
       response.pagination?.is_last_page === true ||
@@ -663,6 +666,7 @@ export async function createNansenAnalysis(
   periodDays: number,
   credentials: NansenCredentials,
   ethereumRpcUrl?: string,
+  signal?: AbortSignal,
 ): Promise<AnalysisRecord> {
   const key = credentials instanceof NansenClient ? credentials : new NansenClient(credentials);
   const normalized = address.toLowerCase();
@@ -678,16 +682,21 @@ export async function createNansenAnalysis(
   )
     .toISOString()
     .slice(0, 10);
-  let transactionsComplete = true;
   let dexComplete = true;
-  const [balances, transactions] = await Promise.all([
+  const [balanceSnapshot, history] = await Promise.all([
     allPages<Balance>(key, 'current-balance', {
       address: normalized,
       chain: 'ethereum',
       hide_spam_token: true,
+    }, signal).catch((error: unknown) => {
+      if (signal?.aborted) return undefined;
+      throw error;
     }),
-    transactionPages(key, normalized, from, to, () => { transactionsComplete = false; }),
+    transactionPages(key, normalized, from, to, signal),
   ]);
+  const balances = balanceSnapshot ?? [];
+  const { rows: transactions, complete: transactionsComplete, timedOut } = history;
+  if (timedOut && !transactions.length) signal?.throwIfAborted();
   const [historicalBalances, counterparties, pnlSummary, defiHoldings, dexTrades, receipts] =
     await Promise.all([
       optional(
@@ -697,7 +706,7 @@ export async function createNansenAnalysis(
           chain: 'ethereum',
           date: { from: historyFrom, to },
           filters: { hide_spam_tokens: true },
-        }),
+        }, signal),
       ),
       optional(
         'counterparties',
@@ -708,7 +717,7 @@ export async function createNansenAnalysis(
           group_by: 'wallet',
           source_input: 'Combined',
           order_by: [{ field: 'total_volume_usd', direction: 'DESC' }],
-        }),
+        }, signal),
       ),
       optional(
         'PnL summary',
@@ -716,13 +725,13 @@ export async function createNansenAnalysis(
           address: normalized,
           chain: 'ethereum',
           date: { from, to },
-        }),
+        }, signal),
       ),
       optional(
         'DeFi holdings',
         requestJson<NansenDefiHoldings>(key, DEFI_API, {
           wallet_address: normalized,
-        }),
+        }, signal),
       ),
       optional(
         'DEX trades',
@@ -731,7 +740,7 @@ export async function createNansenAnalysis(
           chain: 'ethereum',
           date: { from: dexFrom, to },
           order_by: [{ field: 'block_timestamp', direction: 'DESC' }],
-        }, () => { dexComplete = false; }),
+        }, () => { dexComplete = false; }, signal),
       ),
       ethereumRpcUrl
         ? optional(
@@ -739,6 +748,8 @@ export async function createNansenAnalysis(
             fetchVerifiedReceipts(
               ethereumRpcUrl,
               transactions.map((row) => row.transaction_hash),
+              undefined,
+              AbortSignal.timeout(25_000),
             ),
           )
         : Promise.resolve(undefined),
@@ -751,10 +762,12 @@ export async function createNansenAnalysis(
     transactions,
     { historicalBalances, counterparties, pnlSummary, defiHoldings, receipts },
   );
+  data.balanceSnapshotAvailable = balanceSnapshot !== undefined;
   data.transactionCoverage = {
     complete: transactionsComplete,
     limit: PAGINATION.transactions.perPage * PAGINATION.transactions.maxPages,
     fetched: transactions.length,
+    timedOut,
   };
   // These endpoints do not verify transaction initiator/status, continuous
   // balances, staking deposit history, or lifetime history.
@@ -870,7 +883,7 @@ export async function createNansenAnalysis(
     periodDays >= 30 && transactionsComplete && receiptCoverage;
   const verifiedNinetyDayHistory =
     periodDays >= 90 && transactionsComplete && receiptCoverage &&
-    historicalBalances !== undefined;
+    balanceSnapshot !== undefined && historicalBalances !== undefined;
   const verifiedStakingHistory =
     verifiedNinetyDayHistory && defiHoldings !== undefined;
   const verifiedEvidence: VerifiedWalletEvidence = {

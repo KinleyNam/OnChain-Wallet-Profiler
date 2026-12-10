@@ -31,7 +31,7 @@ type HistoricalPriceResponse = {
   data?: Array<{ timestamp?: string; value?: string }>;
 };
 
-async function historicalPrices(apiKey: string, token: string, start: string, end: string) {
+async function historicalPrices(apiKey: string, token: string, start: string, end: string, signal: AbortSignal) {
   const body = token === 'ETH'
     ? { symbol: 'ETH' }
     : { network: 'eth-mainnet', address: token };
@@ -39,7 +39,7 @@ async function historicalPrices(apiKey: string, token: string, start: string, en
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...body, startTime: start, endTime: end, interval: '1d' }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal,
   });
   if (!response.ok) return new Map<string, number>();
   const result = await response.json() as HistoricalPriceResponse;
@@ -68,10 +68,12 @@ export async function enrichMovementPrices(record: AnalysisRecord, rpcUrl?: stri
     if (frequency.has('ETH')) tokens.unshift('ETH');
     const selected = tokens.slice(0, MAX_TOKENS);
     const prices = new Map<string, Map<string, number>>();
+    const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     for (let index = 0; index < selected.length; index += CONCURRENCY) {
+      if (deadline.aborted) break;
       await Promise.all(selected.slice(index, index + CONCURRENCY).map(async (token) => {
         try {
-          prices.set(token, await historicalPrices(apiKey, token, data.start, data.asOf));
+          prices.set(token, await historicalPrices(apiKey, token, data.start, data.asOf, deadline));
         } catch {
           prices.set(token, new Map());
         }

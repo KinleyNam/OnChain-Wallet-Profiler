@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -47,12 +47,35 @@ function LedgerSearch({ label, query, onChange }: { label: string; query: string
 }
 
 function LedgerSearchMenu({ label, query, onChange }: { label: string; query: string; onChange: (query: string) => void }) {
+  const menu = useRef<HTMLDetailsElement>(null);
+
+  useEffect(() => {
+    const details = menu.current;
+    if (!details) return;
+
+    const closeOutside = (event: PointerEvent) => {
+      if (details.open && !event.composedPath().includes(details)) details.open = false;
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !details.open) return;
+      event.preventDefault();
+      event.stopPropagation();
+      details.open = false;
+      details.querySelector('summary')?.focus();
+    };
+    document.addEventListener('pointerdown', closeOutside, true);
+    details.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside, true);
+      details.removeEventListener('keydown', closeOnEscape);
+    };
+  }, []);
+
   return (
-    <details className="holdings-search" onToggle={(event) => {
+    <details ref={menu} className="holdings-search" data-filtered={query.trim() ? true : undefined} onToggle={(event) => {
       if (event.currentTarget.open) event.currentTarget.querySelector('input')?.focus();
-      else onChange('');
     }}>
-      <summary aria-label={label}><Search size={16} aria-hidden="true" /></summary>
+      <summary aria-label={query.trim() ? `${label} (filter active)` : label}><Search size={16} aria-hidden="true" /></summary>
       <LedgerSearch label={label} query={query} onChange={onChange} />
     </details>
   );

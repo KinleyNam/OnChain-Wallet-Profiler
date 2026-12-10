@@ -20,8 +20,10 @@ export function decodeAnalysis(value: string): AnalysisRecord {
   return JSON.parse(json) as AnalysisRecord;
 }
 
-export async function connectRedis(url: string): Promise<AnalysisStore> {
-  const client = createClient({ url, disableOfflineQueue: true });
+export async function connectRedis(
+  url: string,
+  client = createClient({ url, disableOfflineQueue: true }),
+): Promise<AnalysisStore> {
   // A Redis Cloud connection can drop while a long analysis is running. Keep
   // completed snapshots available in this process for their normal TTL while
   // the client reconnects. This fallback is bounded and is not shared across

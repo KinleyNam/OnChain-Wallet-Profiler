@@ -34,14 +34,12 @@ const TRANSIENT_ATTEMPTS = 3;
 const REQUEST_SPACING_MS = 400;
 let nextRequestAt = 0;
 
-const wait = (milliseconds: number) =>
-  new Promise((resolve) => setTimeout(resolve, milliseconds));
-
-async function reserveRequestSlot() {
+async function reserveRequestSlot(signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const now = Date.now();
   const start = Math.max(now, nextRequestAt);
   nextRequestAt = start + REQUEST_SPACING_MS;
-  if (start > now) await wait(start - now);
+  if (start > now) await wait(start - now, undefined, { signal });
 }
 
 function rateLimited(detail: string, status?: number) {
@@ -110,7 +108,7 @@ function protocolFor(to: string) {
     (to ? 'Unknown' : 'No protocol');
 }
 
-async function query<T>(key: string, action: string, params: Record<string, string>) {
+async function query<T>(key: string, action: string, params: Record<string, string>, signal?: AbortSignal) {
   const url = new URL(API);
   for (const [name, value] of Object.entries({
     chainid: '1',
@@ -122,14 +120,15 @@ async function query<T>(key: string, action: string, params: Record<string, stri
   let lastError: unknown;
   for (let attempt = 0; attempt < TRANSIENT_ATTEMPTS; attempt++) {
     try {
-      await reserveRequestSlot();
-      const response = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      await reserveRequestSlot(signal);
+      const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      const response = await fetch(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       if (!response.ok) {
         const message = `Etherscan ${action} request failed (${response.status}).`;
         if ((rateLimited(message, response.status) || response.status >= 500) &&
             attempt + 1 < TRANSIENT_ATTEMPTS) {
           await response.body?.cancel();
-          await wait(1_000 * 2 ** attempt);
+          await wait(1_000 * 2 ** attempt, undefined, { signal });
           continue;
         }
         throw new Error(message);
@@ -139,7 +138,7 @@ async function query<T>(key: string, action: string, params: Record<string, stri
         const detail = typeof body.result === 'string' ? body.result : body.message;
         if (/no transactions found/i.test(detail)) return [];
         if (rateLimited(detail) && attempt + 1 < TRANSIENT_ATTEMPTS) {
-          await wait(1_000 * 2 ** attempt);
+          await wait(1_000 * 2 ** attempt, undefined, { signal });
           continue;
         }
         throw new Error(`Etherscan ${action} request failed: ${detail || body.message}.`);
@@ -153,8 +152,8 @@ async function query<T>(key: string, action: string, params: Record<string, stri
         /abort|timeout|network|fetch failed|socket|connection/i.test(
           `${error.name} ${error.message}`,
         );
-      if (!transient || attempt + 1 === TRANSIENT_ATTEMPTS) throw error;
-      await wait(1_000 * 2 ** attempt);
+      if (signal?.aborted || !transient || attempt + 1 === TRANSIENT_ATTEMPTS) throw error;
+      await wait(1_000 * 2 ** attempt, undefined, { signal });
     }
   }
   throw lastError;
@@ -164,6 +163,7 @@ async function allPages<T extends { hash: string; timeStamp: string }>(
   key: string,
   action: string,
   address: string,
+  signal?: AbortSignal,
 ) {
   const rows: T[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
@@ -174,7 +174,11 @@ async function allPages<T extends { hash: string; timeStamp: string }>(
       page: String(page),
       offset: String(PAGE_SIZE),
       sort: 'desc',
+    }, signal).catch((error: unknown) => {
+      if (signal?.aborted && rows.length) return undefined;
+      throw error;
     });
+    if (!current) return { rows, complete: false, timedOut: true };
     rows.push(...current);
     if (current.length < PAGE_SIZE) return { rows, complete: true };
   }
@@ -355,18 +359,20 @@ export async function createEtherscanAnalysis(
   address: string,
   periodDays: number,
   key: string,
+  signal?: AbortSignal,
 ): Promise<AnalysisRecord> {
   const normalized = address.toLowerCase();
   const asOf = new Date().toISOString();
   const [normal, tokens] = await Promise.all([
-    allPages<NormalTransaction>(key, 'txlist', normalized),
-    optional('ERC-20 transfers', allPages<TokenTransfer>(key, 'tokentx', normalized)),
+    allPages<NormalTransaction>(key, 'txlist', normalized, signal),
+    optional('ERC-20 transfers', allPages<TokenTransfer>(key, 'tokentx', normalized, signal)),
   ]);
   const data = buildWalletData(normalized, periodDays, asOf, normal.rows, tokens?.rows ?? []);
   data.transactionCoverage = {
     complete: normal.complete,
     limit: PAGE_SIZE * MAX_PAGES,
     fetched: normal.rows.length,
+    timedOut: normal.timedOut,
   };
   data.verifiedTransactionCoverage = normal.complete;
   const verifiedTransactions = normal.rows.map((row) => ({
@@ -452,3 +458,5 @@ export async function createEtherscanAnalysis(
         : 'No profile matched'),
   };
 }
+import { setTimeout as wait } from 'node:timers/promises';
+
