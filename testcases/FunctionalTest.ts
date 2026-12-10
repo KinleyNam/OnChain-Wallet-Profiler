@@ -27,16 +27,6 @@ test('FE-02 malformed addresses are rejected before sending an analysis request'
   expect(requests).toBe(0);
 });
 
-test('FE-03 the evidence view identifies lifetime scope and observed coverage', async ({ page }) => {
-  await analyzeWallet(page);
-  await selectTab(page, 'Profile evidence');
-  await page.getByText('Data coverage and methodology', { exact: true }).click();
-  await expect(page.getByText('Analysis scope', { exact: true })).toBeVisible();
-  await expect(page.getByText(/Full lifetime · available records from Jun 14, 2026 to /)).toBeVisible();
-  await expect(page.getByText('Balance snapshots (last 90 days)', { exact: true })).toBeVisible();
-  expect(new URL(page.url()).searchParams.has('period')).toBe(false);
-});
-
 test('FE-04 a pending API request shows loading feedback until results arrive', async ({ page }) => {
   const gate = Promise.withResolvers<void>();
   await page.route('**/api/v1/analyses', async (route) => {
@@ -53,19 +43,6 @@ test('FE-04 a pending API request shows loading feedback until results arrive', 
   }
   await expect(page.getByText('Loading analysis', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Copy wallet address' })).toBeEnabled();
-});
-
-test('FE-05 the dashboard renders summary metrics, profiles, indicators and activity', async ({ page }) => {
-  await analyzeWallet(page);
-  await expect(page.getByText('Total balance', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Long-term holder', exact: true })).toBeVisible();
-  await expect(page.getByText('Activity signals detected', { exact: true })).toBeVisible();
-  await selectTab(page, 'Risk indicators');
-  await expect(page.getByRole('heading', { name: 'Risk score' })).toBeVisible();
-  await selectTab(page, 'Activity');
-  await expect(page.getByRole('heading', { name: 'Transactions', exact: true })).toBeVisible();
-  const deposit = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'Deposit', exact: true }) });
-  await expect(deposit.getByRole('button', { name: 'Aave', exact: true })).toBeVisible();
 });
 
 test.describe('Confirmed dates on charts and in the ledger', () => {

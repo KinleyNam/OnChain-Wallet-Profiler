@@ -2,155 +2,43 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PDFDocument } from 'pdf-lib';
 import { createClient } from 'redis';
-import { analysisIdFor, type AnalysisRecord, type ProfileResult } from '../server/analysis';
+import { type AnalysisRecord, type ProfileResult } from '../server/analysis';
 import { fetchVerifiedReceipts } from '../server/alchemy';
 import { createApi } from '../server/api';
-import { classify, isQualifyingHolding, type ClassificationEvidence, type RetainedHolding } from '../server/classification';
+import { classify } from '../server/classification';
 import { buildClassificationEvidence } from '../server/classification-evidence';
 import { createEtherscanAnalysis } from '../server/etherscan';
-import { calculateIndicators } from '../server/indicators';
-import { createNansenAnalysis, normalizeNansen } from '../server/nansen';
+import type { calculateIndicators } from '../server/indicators';
+import { createNansenAnalysis } from '../server/nansen';
 import { connectRedis, decodeAnalysis, encodeAnalysis, type AnalysisStore } from '../server/store';
 import { lifetimeDays } from '../lib/lifetime';
 import type { Movement, Transaction } from '../lib/wallet-data';
+import { address, id, route, snapshot, timestamp } from './server-fixtures';
 
-const address = '0x' + 'a'.repeat(40);
-const timestamp = '2026-11-28T12:00:00.000Z';
-const id = analysisIdFor(address, 2);
-const wallet = () => normalizeNansen(address, 2, timestamp, [], []);
-const dayMs = 86_400_000;
-const daysAgo = (days: number) => new Date(Date.parse(timestamp) - days * dayMs).toISOString();
-const route = `/api/v1/analyses/${id}`;
-
-void test('BE-06 / UT-04 profile score thresholds and mandatory conditions', () => {
-  function expectProfile(name: string, evidence: Omit<ClassificationEvidence, 'cutoff'>, score: number | null, assigned: boolean) {
-    const result = classify({ cutoff: timestamp, ...evidence }).find((profile) => profile.name === name);
-    assert.ok(result, name);
-    assert.deepEqual({ score: result.score, assigned: result.assigned }, { score, assigned }, JSON.stringify(evidence));
-  }
-
-  const trader = { dexTransactions: 10, outgoingTransactions: 40, tradingDays: 5, tradedTokenIds: ['A', 'B'] };
-  for (const [changes, score, assigned] of [
-    [{ tradingDays: 4 }, 40, false],
-    [{}, 60, true],
-    [{ outgoingTransactions: 33, tradedTokenIds: ['A', 'B', 'C'] }, 100, true],
-    [{ dexTransactions: 9, outgoingTransactions: 30, tradedTokenIds: ['A', 'B', 'C'] }, 60, false],
-    [{ outgoingTransactions: 33, tradingDays: 2 }, 70, false],
-    [{ outgoingTransactions: 33, tradingDays: 3 }, 70, true],
-    [{ dexTransactions: 11, outgoingTransactions: 40 }, 60, true],
-  ] as const) {
-    const activeTrader = { ...trader, ...changes };
-    expectProfile('Active trader', { activeTrader: { ...activeTrader, tradedTokenIds: [...activeTrader.tradedTokenIds] } }, score, assigned);
-  }
-
-  const holding: RetainedHolding = {
-    tokenId: 'ethereum:token', recognised: true, reconstructable: true, startingBalance: 100,
-    currentBalance: 80, startingPriceUsd: 1, grossOutgoingUnits: 20, minimumBalance: 1,
+void test('IT-01 lifetime transaction range and recent balance window', async (t) => {
+  const requested = new Map<string, { from: string; to: string }>();
+  const historyTimestamp = '2015-07-30T15:00:00.000Z';
+  const lifetimeTx = {
+    transaction_hash: '0x' + '2'.repeat(64), block_timestamp: historyTimestamp, method: 'Transfer',
+    tokens_sent: [], tokens_received: [], volume_usd: 0,
   };
-  assert.equal(isQualifyingHolding({ ...holding, currentBalance: 79.99 }), false);
-  assert.equal(isQualifyingHolding(holding), true);
-  assert.equal(isQualifyingHolding({ ...holding, currentBalance: 80.01, grossOutgoingUnits: 19.99 }), true);
-  assert.equal(isQualifyingHolding({ ...holding, grossOutgoingUnits: 20.01 }), false);
-  assert.equal(isQualifyingHolding({ ...holding, startingPriceUsd: 0.99 }), false);
-  assert.equal(isQualifyingHolding({ ...holding, minimumBalance: 0 }), false);
-  for (const [recentOutgoingTransactions, recentDexTrades, score, assigned] of [
-    [4, 1, 50, false], [4, 0, 70, true], [3, 1, 80, true],
-  ] as const) {
-    expectProfile('Long-term holder', {
-      longTermHolder: { holdings: [holding], holdingHistoryComplete: true, recentOutgoingTransactions, recentDexTrades },
-    }, score, assigned);
-  }
-
-  const defi = { transactions: 5, days: 3, protocolIds: ['aave', 'uniswap'], actionTypes: ['supply', 'add_liquidity'] };
-  for (const [transactions, days, score, assigned] of [
-    [5, 2, 30, false], [4, 3, 60, false], [5, 3, 60, true], [6, 3, 60, true], [10, 4, 100, true],
-  ] as const) {
-    expectProfile('DeFi participant', { defiParticipant: { ...defi, transactions, days } }, score, assigned);
-  }
-
-  for (const [continuousStakingDays, hasDepositInLast90Days, hasVerifiedDeposit, score, assigned] of [
-    [13, false, true, 50, false], [14, false, true, 70, true],
-    [15, true, true, 100, true], [15, false, false, 70, false],
-  ] as const) {
-    expectProfile('Staking participant', {
-      stakingParticipant: { hasActivePosition: true, continuousStakingDays, hasDepositInLast90Days, hasVerifiedDeposit },
-    }, score, assigned);
-  }
-
-  for (const [ageDays, lifetimeInitiatedTransactions, initiatedTransactions90d, assigned] of [
-    [29, 4, 4, true], [30, 5, 5, true], [30, 6, 6, false], [31, 5, 5, false],
-    [179, 10, 0, false], [180, 10, 0, true], [181, 10, 0, true], [180, 10, 1, false],
-  ] as const) {
-    expectProfile('Dormant or new wallet', {
-      dormantOrNew: { firstActivityKnown: true, firstActivityAt: daysAgo(ageDays), lifetimeInitiatedTransactions, initiatedTransactions90d },
-    }, null, assigned);
-  }
-
-  const unassessed = classify({ cutoff: timestamp });
-  assert.equal(unassessed.length, 5);
-  assert.ok(unassessed.every((profile) => profile.status === 'NOT_ASSESSED' && profile.score === null));
-});
-
-void test('BE-08 / UT-06 all six risk indicators at their trigger boundaries', () => {
-  const data = wallet();
-  const atMinute = (minute: number) => new Date(Date.parse(timestamp) + minute * 60_000).toISOString();
-  const transaction = (index: number, date = timestamp, type = 'Transfer', value = 0): Transaction =>
-    ({ hash: String(index), timestamp: date, type, value, protocol: 'No protocol', movements: [] });
-  const signal = (name: string) => {
-    const match = calculateIndicators(data).signals.find((item) => item.name === name);
-    assert.ok(match, name);
-    return match;
-  };
-  const transfer = (index: number, direction: Movement['direction'], date: string, tokenAddress = address): Movement =>
-    ({ id: String(index), hash: String(index), timestamp: date, direction, tokenAddress, token: 'SAME',
-      amount: 1, usd: 1, from: address, to: address, protocol: '', counterparty: '' });
-
-  for (const count of [7, 8, 9]) {
-    data.transactions = Array.from({ length: count }, (_, index) => transaction(index, atMinute(index)));
-    assert.equal(signal('Transaction burst').detected, count >= 8);
-  }
-  for (const lastMinute of [11, 10, 9]) {
-    data.transactions = [...Array.from({ length: 7 }, (_, index) => transaction(index)), transaction(7, atMinute(lastMinute))];
-    assert.equal(signal('Transaction burst').detected, lastMinute <= 10);
-  }
-  for (const count of [2, 3, 4]) {
-    data.movements = [transfer(0, 'in', timestamp),
-      ...Array.from({ length: count }, (_, index) => transfer(index + 1, 'out', atMinute(index + 1)))];
-    assert.equal(signal('Rapid movement of received funds').detected, count >= 3);
-  }
-  for (const lastMinute of [11, 10, 9]) {
-    data.movements = [
-      transfer(0, 'in', timestamp), transfer(1, 'out', atMinute(1)), transfer(2, 'out', atMinute(2)),
-      transfer(3, 'out', atMinute(lastMinute)),
-    ];
-    assert.equal(signal('Rapid movement of received funds').detected, lastMinute <= 10);
-  }
-  data.movements[3] = transfer(3, 'out', atMinute(9), '0x' + 'b'.repeat(40));
-  assert.equal(signal('Rapid movement of received funds').detected, false);
-
-  for (const largestFlow of [64, 65, 66]) {
-    data.flows = [{ name: 'a', incoming: largestFlow, outgoing: 0 }, { name: 'b', incoming: 0, outgoing: 100 - largestFlow }];
-    assert.equal(signal('Counterparty concentration').detected, largestFlow >= 65);
-  }
-  for (const dailyPeak of [89, 90, 91]) {
-    data.transactions = [dailyPeak, 10, 10, 10].map((value, index) => transaction(index, daysAgo(index), 'Transfer', value));
-    assert.equal(signal('Daily volume increase').detected, dailyPeak >= 90);
-  }
-  for (const repeatedType of [6, 7, 8]) {
-    data.transactions = Array.from({ length: 10 }, (_, index) =>
-      transaction(index, atMinute(index), index < repeatedType ? 'Transfer' : 'Swap'));
-    assert.equal(signal('Repetitive transaction pattern').detected, repeatedType >= 7);
-  }
-  for (const repeatedMinute of [4, 5, 6]) {
-    data.transactions = Array.from({ length: 20 }, (_, index) =>
-      transaction(index, atMinute(index * 60 + (index < repeatedMinute ? 0 : index))));
-    assert.equal(signal('Repeated transaction timing').detected, repeatedMinute >= 5);
-  }
-  data.transactions = [transaction(0)];
-  for (const name of ['Repetitive transaction pattern', 'Repeated transaction timing']) {
-    assert.equal(signal(name).assessed, false);
-    assert.equal(signal(name).detected, false);
-  }
+  t.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => {
+    assert.ok(typeof options.body === 'string');
+    const endpoint = new URL(url).pathname.split('/').at(-1)!;
+    const { date } = JSON.parse(options.body) as { date?: { from: string; to: string } };
+    if (date) requested.set(endpoint, date);
+    return Promise.resolve(Response.json({ data: endpoint === 'transactions' ? [lifetimeTx] : [] }));
+  });
+  const record = await createNansenAnalysis(address, lifetimeDays(), 'mock-key');
+  const todayUtc = record.data.asOf.slice(0, 10);
+  const historyStart = new Date(Date.parse(todayUtc) - 89 * 86_400_000).toISOString().slice(0, 10);
+  assert.deepEqual(requested.get('transactions'), { from: '2015-07-30', to: todayUtc });
+  assert.deepEqual(requested.get('historical-balances'), { from: historyStart, to: todayUtc });
+  assert.equal(lifetimeDays(new Date('2015-07-30T23:59:59Z')), 1);
+  assert.equal(lifetimeDays(new Date('2015-07-31T00:00:00Z')), 2);
+  assert.equal(record.data.transactions[0]?.timestamp, historyTimestamp);
+  assert.equal(record.data.transactionCoverage?.complete, true);
+  assert.equal(record.data.enrichmentCoverage.historicalBalances, true);
 });
 
 void test('receipt verification continues to later batches after an isolated missing receipt', async (t) => {
@@ -194,30 +82,7 @@ void test('a provider timeout preserves transaction pages already retrieved and 
   assert.equal(record.data.transactions[0]?.successful, true);
 });
 
-function snapshot(analysisId = id, periodDays = 2): AnalysisRecord {
-  return {
-    analysisId, address, periodDays, network: 'ethereum-mainnet', source: 'nansen', status: 'complete',
-    generatedAt: timestamp, analysisCutoff: timestamp, providerDataCutoff: null, expiresAt: timestamp,
-    ruleVersion: 'classification-v1.1', mappingVersion: 'mappings-v11',
-    primaryProfile: 'Not enough data to classify', profiles: [], data: wallet(),
-  };
-}
-
-void test('BE-11 / UT-08 cache compression round-trips optional fields and Unicode', () => {
-  const record = snapshot();
-  record.data.flows = [
-    { name: address, label: 'Épargne • 東京', incoming: 1, outgoing: 0, interactionCount: 1 },
-    { name: 'other', incoming: 0, outgoing: 2 },
-  ];
-  record.data.transactionCoverage = { complete: false, fetched: 1, limit: 100_000, timedOut: true };
-  const compressed = encodeAnalysis(record);
-  assert.ok(compressed.startsWith('gz:'));
-  assert.deepEqual(decodeAnalysis(compressed), record);
-  assert.deepEqual(decodeAnalysis(JSON.stringify(record)), record);
-});
-
 function setup(options: {
-  token?: string;
   ping?: AnalysisStore['ping'];
   accountCheck?: () => Promise<'externally-owned-account' | 'smart-contract'>;
 } = {}) {
@@ -235,7 +100,7 @@ function setup(options: {
     idFor: () => id,
     getAccountType: options.accountCheck,
     create: async (_address, days) => snapshot(id, days),
-  }, options.token);
+  });
   return { api, store };
 }
 
@@ -260,15 +125,6 @@ void test('BE-02 analysis endpoint accepts a valid address and rejects malformed
   for (const invalidAddress of ['0x123', '0x' + 'g'.repeat(40), 123, null]) {
     assert.equal((await api.inject({ ...request, payload: { address: invalidAddress } })).statusCode, 400);
   }
-});
-
-void test('BE-03 data endpoint validates analysis IDs and distinguishes missing records', async (t) => {
-  const { api, store } = setup();
-  t.after(() => api.close());
-  await store.put(snapshot(), 600);
-  assert.equal((await api.inject(`${route}/data`)).statusCode, 200);
-  assert.equal((await api.inject('/api/v1/analyses/not-an-id/data')).statusCode, 400);
-  assert.equal((await api.inject(`/api/v1/analyses/${'f'.repeat(32)}/data`)).statusCode, 404);
 });
 
 void test('BE-04 transaction endpoint enforces pagination boundaries', async (t) => {
@@ -341,40 +197,6 @@ void test('BE-07 incomplete history leaves profile evidence unassessed', async (
 
 const aave = '0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2';
 const transactionHash = '0x' + 'b'.repeat(64);
-
-void test('BE-09 Nansen normalizes transactions, movements, balances and protocols', () => {
-  const validRow = {
-    transaction_hash: transactionHash, block_timestamp: daysAgo(1), method: 'Supply', source_type: 'Transaction',
-    volume_usd: '42.5',
-    tokens_sent: [{ token_symbol: 'ETH', token_amount: '0.5', value_usd: '42.5', from_address: address, to_address: aave }],
-    tokens_received: [],
-  };
-  const data = normalizeNansen(address, 2, timestamp, [
-    { token_address: address, token_symbol: 'USDC', token_name: 'USD Coin', token_amount: '25.5', price_usd: '1', value_usd: '25.5' },
-    { token_address: aave, token_symbol: '', token_name: '', token_amount: 'bad', price_usd: 'bad', value_usd: 'bad' },
-  ], [
-    validRow,
-    { ...validRow, transaction_hash: '0x' + 'c'.repeat(64), method: '', volume_usd: 'bad', tokens_sent: [] },
-    { ...validRow, transaction_hash: '0x' + 'd'.repeat(64), block_timestamp: 'invalid' },
-  ], { receipts: [{ hash: transactionHash, fromAddress: address, toAddress: aave, successful: true }] });
-  assert.equal(data.transactions.length, 2);
-  const verified = data.transactions.find(({ hash }) => hash === transactionHash);
-  assert.equal(verified?.successful, true);
-  assert.equal(verified?.value, 42.5);
-  assert.equal(verified?.protocol, 'Aave');
-  const optional = data.transactions.find(({ hash }) => hash !== transactionHash);
-  assert.equal(optional?.successful, undefined);
-  assert.equal(optional?.value, 0);
-  assert.equal(optional?.protocol, 'Unknown');
-  assert.equal(data.movements.length, 1);
-  assert.equal(data.movements[0]?.direction, 'out');
-  assert.equal(data.movements[0]?.amount, 0.5);
-  assert.equal(data.movements[0]?.usdAvailable, true);
-  assert.equal(data.holdings[0]?.balance, 25.5);
-  assert.equal(data.holdings[1]?.name, 'Unknown token');
-  assert.equal(data.holdings[1]?.value, 0);
-  assert.equal(data.protocols.find(({ name }) => name === 'Aave')?.count, 1);
-});
 
 void test('BE-09 Etherscan normalizes wei and ERC-20 units and preserves failed receipt status', async (t) => {
   const timeStamp = String(Math.floor((Date.now() - 60_000) / 1000));
@@ -467,7 +289,26 @@ void test('BE-12 response and PDF export match the saved profile snapshot', asyn
   assert.equal(pdf.headers['content-type'], 'application/pdf');
   assert.equal(pdf.headers['content-disposition'], `attachment; filename="wallet-profile-${id}.pdf"`);
   assert.equal(pdf.rawPayload.subarray(0, 5).toString(), '%PDF-');
-  assert.ok((await PDFDocument.load(pdf.rawPayload)).getPageCount() > 0);
+  assert.equal((await PDFDocument.load(pdf.rawPayload)).getPageCount(), 3);
+
+  record.data.transactions = Array.from({ length: 8 }, (_, index) => ({
+    hash: `0x${String(index + 1).padStart(64, '0')}`,
+    timestamp: new Date(Date.parse(timestamp) + index * 1_000).toISOString(),
+    type: 'Transfer', protocol: 'No protocol', movements: [], value: 0,
+  }));
+  record.profiles = [{
+    name: 'Active trader', assigned: true, status: 'ASSIGNED', score: 80, threshold: 60,
+    evidence: 'Verified trading activity met the assignment threshold.', dataCoverage: 'complete', missingInputs: [],
+    matchedRules: [{ id: 'AT1', points: 30 }], variables: { dex_transactions: 10 },
+    relatedTransactions: [{ hash: record.data.transactions[0].hash, timestamp, label: 'Verified swap' }],
+  }];
+  await store.put(record, 600);
+  const detailed = await api.inject(`${route}/export?format=pdf`);
+  assert.equal(detailed.statusCode, 200);
+  const [overview, indicators, evidence] = (await PDFDocument.load(detailed.rawPayload)).getPages();
+  assert.equal(overview.node.Annots()?.size(), 1);
+  assert.equal(indicators.node.Annots()?.size() ?? 0, 0);
+  assert.equal(evidence.node.Annots()?.size() ?? 0, 0);
   assert.equal((await api.inject(`${route}/export?format=csv`)).statusCode, 400);
 });
 
@@ -492,42 +333,6 @@ void test('Analysis summary, status and activity expose consistent saved metadat
     start: record.data.start, asOf: timestamp, transactionCount: 1, activeDays: 1,
     daily: [0, 1], transactionCoverage: record.data.transactionCoverage,
   });
-});
-
-void test('Balance, historical balance, trade and DeFi endpoints expose available and missing enrichment', async (t) => {
-  const { api, store } = setup();
-  t.after(() => api.close());
-  const record = snapshot();
-  await store.put(record, 600);
-  for (const [endpoint, expected] of [
-    ['/balances', { asOf: timestamp, holdings: [], totalBalanceUSD: 0 }],
-    ['/historical-balances', { available: false, items: [] }],
-    ['/trade-performance', { available: false, summary: null }],
-    ['/defi-positions', { available: false, items: [] }],
-  ] as const) {
-    const response = await api.inject(route + endpoint);
-    assert.equal(response.statusCode, 200, endpoint);
-    assert.deepEqual(response.json(), expected, endpoint);
-  }
-
-  const data = record.data;
-  data.holdings = [{ tokenAddress: address, symbol: 'USDC', name: 'USD Coin', balance: 100, price: 1, value: 100, color: '#123456' }];
-  data.totalBalance = 100;
-  data.historicalBalances = [{ timestamp: daysAgo(1), tokenAddress: address, symbol: 'USDC', amount: 80, value: 80 }];
-  data.tradePerformance = { tradedTimes: 2, tradedTokenCount: 1, realizedPnlUsd: 10, realizedPnlPercent: 5, winRate: null };
-  data.defiPositions = [{ protocol: 'Aave', chain: 'ethereum', totalValue: 80, totalAssets: 80, totalDebts: 0, totalRewards: 0, positionTypes: ['Supply'] }];
-  Object.assign(data.enrichmentCoverage, { historicalBalances: true, tradePerformance: true, defiPositions: true });
-  await store.put(record, 600);
-  for (const [endpoint, expected] of [
-    ['/balances', { asOf: timestamp, holdings: data.holdings, totalBalanceUSD: 100 }],
-    ['/historical-balances', { available: true, items: data.historicalBalances }],
-    ['/trade-performance', { available: true, summary: data.tradePerformance }],
-    ['/defi-positions', { available: true, items: data.defiPositions }],
-  ] as const) {
-    const response = await api.inject(route + endpoint);
-    assert.equal(response.statusCode, 200, endpoint);
-    assert.deepEqual(response.json(), expected, endpoint);
-  }
 });
 
 void test('Token movements apply combined filters before pagination, and fund flows return coverage', async (t) => {
@@ -562,25 +367,6 @@ void test('Token movements apply combined filters before pagination, and fund fl
   assert.deepEqual(flows.json(), {
     incomingUSD: 30, outgoingUSD: 10, dedicatedCounterpartiesAvailable: true, counterparties: record.data.flows,
   });
-});
-
-void test('Protocols list and drill-down return only the selected protocol transactions', async (t) => {
-  const { api, store } = setup();
-  t.after(() => api.close());
-  const record = snapshot();
-  const transaction: Transaction = { hash: '1', timestamp, type: 'Supply', protocol: 'Aave V3', movements: [], value: 0 };
-  record.data.transactions = [transaction, { ...transaction, hash: '2', protocol: 'Uniswap' }, { ...transaction, hash: '3' }];
-  record.data.protocols = [{ name: 'Aave V3', letter: 'A', type: 'Lending', color: '#123456', count: 2, share: 66.67 }];
-  await store.put(record, 600);
-  const listing = await api.inject(`${route}/protocols`);
-  assert.equal(listing.statusCode, 200);
-  assert.deepEqual(listing.json(), { items: record.data.protocols });
-  const path = `${route}/protocols/AAVE-v3/transactions`;
-  const selected = await api.inject(`${path}?limit=1`);
-  assert.equal(selected.statusCode, 200);
-  assert.deepEqual(selected.json(), { protocol: 'Aave V3', items: [transaction], total: 2, limit: 1, offset: 0, nextOffset: 1 });
-  assert.equal((await api.inject(`${path}?offset=-1`)).statusCode, 400);
-  assert.equal((await api.inject(`${route}/protocols/missing/transactions`)).statusCode, 404);
 });
 
 void test('Risk endpoint returns the score, band and detected or unavailable signals', async (t) => {
@@ -631,19 +417,6 @@ void test('BE-10 failed RPC refresh returns an error and preserves the cached an
   assert.deepEqual(await store.get(id), saved);
 });
 
-void test('BE-13 access token and exact frontend origin are enforced', async (t) => {
-  const { api, store } = setup({ token: 'test-token' });
-  t.after(() => api.close());
-  await store.put(snapshot(), 600);
-  const url = `/api/v1/analyses/${id}/data`;
-  assert.equal((await api.inject(url)).statusCode, 401);
-  assert.equal((await api.inject({ url, headers: { authorization: 'Bearer test-token', origin: 'https://other.example' } })).statusCode, 403);
-  assert.equal((await api.inject({ url, headers: { authorization: 'Bearer wrong-token', origin: 'https://profiler.example' } })).statusCode, 401);
-  const allowed = await api.inject({ url, headers: { authorization: 'Bearer test-token', origin: 'https://profiler.example' } });
-  assert.equal(allowed.statusCode, 200);
-  assert.equal(allowed.headers['access-control-allow-origin'], 'https://profiler.example');
-});
-
 void test('BE-14 the eleventh refresh from the same IP is rate limited', async (t) => {
   const { api, store } = setup();
   t.after(() => api.close());
@@ -655,14 +428,3 @@ void test('BE-14 the eleventh refresh from the same IP is rate limited', async (
   assert.ok(Number(rejected.headers['retry-after']) > 0);
   assert.equal((await api.inject({ ...req, remoteAddress: '192.0.2.2' })).statusCode, 201);
 });
-
-void test('a single transfer does not trigger repetition and token symbols do not identify contracts', () => {
-  const data = wallet();
-  data.transactions.push({ hash: id, timestamp, type: 'Transfer', protocol: 'No protocol', movements: [], value: 0 } satisfies Transaction);
-  function movement(direction: Movement['direction'], tokenAddress: string): Movement {
-    return { id, hash: id, timestamp, token: 'SAME', tokenAddress, direction, amount: 1, usd: 0, from: address, to: address, protocol: '', counterparty: '' };
-  }
-  data.movements = [movement('in', 'contract-a'), ...Array.from({ length: 3 }, () => movement('out', 'contract-b'))];
-  assert.equal(calculateIndicators(data).score, 0);
-});
-

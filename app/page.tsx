@@ -16,7 +16,7 @@ import {
   BalancesPanel,
   TokenMovementsPanel,
   FundFlows,
-  ProtocolUsagePanel,
+  CounterpartiesPanel,
   TransactionTable,
 } from './wallet-panels';
 import {
@@ -51,7 +51,7 @@ const tabRoutes = {
   activity: 'Activity',
   movements: 'Token-movements',
   flows: 'Fund-flows',
-  protocols: 'Protocols-used',
+  counterparties: 'Counterparties',
   risk: 'Risk-indicators',
   evidence: 'Profile-evidence',
 } as const;
@@ -62,7 +62,7 @@ const profilerTabs = [
   { value: 'activity', label: 'Activity', icon: Activity },
   { value: 'movements', label: 'Token movements', icon: ArrowDownUp },
   { value: 'flows', label: 'Fund flows', icon: Waves },
-  { value: 'protocols', label: 'Protocols used', icon: Layers3 },
+  { value: 'counterparties', label: 'Counterparties', icon: Layers3 },
   { value: 'risk', label: 'Risk indicators', icon: ShieldCheck },
   { value: 'evidence', label: 'Profile evidence', icon: BookOpen },
 ] as const;
@@ -90,6 +90,7 @@ const formatPnl = (value: number) => `${value > 0 ? '+' : value < 0 ? '−' : ''
 
 function tabFromPath(pathname = window.location.pathname): TabId {
   const segment = pathname.replace(/\/$/, '').split('/').at(-1)?.toLowerCase();
+  if (segment === 'protocols-used') return 'counterparties';
   return (
     Object.entries(tabRoutes).find(
       ([, route]) => route.toLowerCase() === segment,
@@ -152,7 +153,7 @@ export default function Home() {
   }
   useEffect(() => {
     const currentTab = tabFromPath();
-    const needsTabPath = window.location.pathname.replace(/\/$/, '') === '/profiler';
+    const needsTabPath = /^\/profiler(?:\/protocols-used)?\/?$/i.test(window.location.pathname);
     if (needsTabPath || new URLSearchParams(window.location.search).has('period') || new URLSearchParams(window.location.search).has('demo')) {
       const nextUrl = new URL(window.location.href);
       if (needsTabPath) nextUrl.pathname = `/profiler/${tabRoutes[currentTab]}`;
@@ -574,8 +575,8 @@ export default function Home() {
             <TabsContent value="flows" className="animated-dashboard">
               <FundFlows key={address + walletData.asOf} data={walletData} />
             </TabsContent>
-            <TabsContent value="protocols" className="animated-dashboard">
-              <ProtocolUsagePanel key={address + walletData.asOf} data={walletData} onProtocol={setSelectedProtocol} />
+            <TabsContent value="counterparties" className="animated-dashboard">
+              <CounterpartiesPanel key={address + walletData.asOf} data={walletData} />
             </TabsContent>
             <TabsContent value="risk" className="animated-dashboard">
               <RiskOverview data={walletData} indicators={serverIndicators} />

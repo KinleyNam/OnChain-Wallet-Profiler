@@ -1,20 +1,29 @@
 import type { RiskIndicators, WalletData } from '../lib/wallet-data';
 
 export function calculateIndicators(data: WalletData): RiskIndicators {
+  return analyzeIndicators(data).risk;
+}
+
+export function analyzeIndicators(data: WalletData) {
   const count = data.transactions.length;
   const enoughRepetitionSamples = count >= 5;
-  const times = data.transactions
-    .map((transaction) => Date.parse(transaction.timestamp))
+  const timeline = data.transactions
+    .map(({ timestamp }) => Date.parse(timestamp))
     .sort((a, b) => a - b);
   let burst = 0;
-  for (let left = 0, right = 0; right < times.length; right++) {
-    while (times[right] - times[left] > 10 * 60 * 1000) left++;
-    burst = Math.max(burst, right - left + 1);
+  let burstStart = 0;
+  for (let left = 0, right = 0; right < timeline.length; right++) {
+    while (timeline[right] - timeline[left] > 10 * 60 * 1000) left++;
+    if (right - left + 1 > burst) {
+      burst = right - left + 1;
+      burstStart = left;
+    }
   }
 
   let rapidMovements = 0;
   let hasMovementSamples = false;
   const lastIncoming = new Map<string, number>();
+  let firstRapidElapsedMs: number | undefined;
   [...data.movements]
     .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
     .forEach((movement) => {
@@ -26,7 +35,10 @@ export function calculateIndicators(data: WalletData): RiskIndicators {
         lastIncoming.set(assetId, time);
       } else {
         const previous = lastIncoming.get(assetId);
-        if (previous !== undefined && time - previous <= 10 * 60 * 1000) rapidMovements++;
+        if (previous !== undefined && time - previous <= 10 * 60 * 1000) {
+          rapidMovements++;
+          firstRapidElapsedMs ??= time - previous;
+        }
       }
     });
 
@@ -34,27 +46,33 @@ export function calculateIndicators(data: WalletData): RiskIndicators {
   const concentration = totalFlow
     ? Math.max(...data.flows.map((flow) => flow.incoming + flow.outgoing)) / totalFlow
     : 0;
-  const dailyVolumes = Object.values(data.transactions.reduce<Record<string, number>>((totals, transaction) => {
+  const largestFlow = data.flows.reduce<(typeof data.flows)[number] | undefined>((largest, flow) =>
+    !largest || flow.incoming + flow.outgoing > largest.incoming + largest.outgoing ? flow : largest, undefined);
+  const dailyVolumes = Object.entries(data.transactions.reduce<Record<string, number>>((totals, transaction) => {
     const day = transaction.timestamp.slice(0, 10);
     totals[day] = (totals[day] ?? 0) + transaction.value;
     return totals;
   }, {}));
   const averageVolume = dailyVolumes.length
-    ? dailyVolumes.reduce((sum, value) => sum + value, 0) / dailyVolumes.length
+    ? dailyVolumes.reduce((sum, [, value]) => sum + value, 0) / dailyVolumes.length
     : 0;
-  const volumeSpike = averageVolume ? Math.max(...dailyVolumes) / averageVolume : 0;
+  const peakDay = dailyVolumes.reduce<[string, number] | undefined>((peak, day) =>
+    !peak || day[1] > peak[1] ? day : peak, undefined);
+  const volumeSpike = averageVolume && peakDay ? peakDay[1] / averageVolume : 0;
   const typeCounts = Object.entries(data.transactions.reduce<Record<string, number>>((totals, transaction) => {
     totals[transaction.type] = (totals[transaction.type] ?? 0) + 1;
     return totals;
   }, {})).sort((a, b) => b[1] - a[1]);
   const mostRepeatedType = typeCounts[0] ?? ['No activity', 0];
   const repeatedTypeShare = count ? mostRepeatedType[1] / count : 0;
-  const minuteCounts = Object.values(data.transactions.reduce<Record<string, number>>((totals, transaction) => {
+  const minuteCounts = Object.entries(data.transactions.reduce<Record<string, number>>((totals, transaction) => {
     const minute = transaction.timestamp.slice(14, 16);
     totals[minute] = (totals[minute] ?? 0) + 1;
     return totals;
   }, {}));
-  const repeatedMinuteShare = count ? Math.max(...minuteCounts) / count : 0;
+  const busiestMinute = minuteCounts.reduce<[string, number] | undefined>((peak, minute) =>
+    !peak || minute[1] > peak[1] ? minute : peak, undefined);
+  const repeatedMinuteShare = busiestMinute ? busiestMinute[1] / count : 0;
 
   const signals = [
     { name: 'Transaction burst', detected: burst >= 8, assessed: count > 0, value: `${burst} transactions in the busiest 10-minute window` },
@@ -65,9 +83,25 @@ export function calculateIndicators(data: WalletData): RiskIndicators {
     { name: 'Repeated transaction timing', detected: enoughRepetitionSamples && repeatedMinuteShare >= 0.25, assessed: enoughRepetitionSamples, value: enoughRepetitionSamples ? `${Math.round(repeatedMinuteShare * 100)}% share at the most repeated minute` : 'At least 5 transactions are required' },
   ];
   const score = Math.round((signals.filter((signal) => signal.detected).length / signals.length) * 100);
-  return {
+  const risk: RiskIndicators = {
     score,
     band: score >= 60 ? 'High' : score >= 30 ? 'Moderate' : 'Low',
     signals,
+  };
+  const burstEnd = burstStart + burst - 1;
+  return {
+    risk,
+    evidence: {
+      burst: burst > 0 ? {
+        start: timeline[burstStart],
+        end: timeline[burstEnd],
+      } : null,
+      firstRapidElapsedMs,
+      largestFlow,
+      totalFlow,
+      peakDay,
+      averageVolume,
+      busiestMinute: busiestMinute?.[0],
+    },
   };
 }

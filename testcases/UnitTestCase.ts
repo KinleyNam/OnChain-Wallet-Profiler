@@ -1,18 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { analysisIdFor, ETHEREUM_ADDRESS } from '../server/analysis';
+import { ETHEREUM_ADDRESS } from '../server/analysis';
 import { parsePagination } from '../server/api';
 import { buildClassificationEvidence } from '../server/classification-evidence';
-import { createNansenAnalysis } from '../server/nansen';
 import { extractDefiActions, extractStakingPositions, type PipelineTransaction } from '../server/profile-pipelines';
-import { lifetimeDays } from '../lib/lifetime';
+import { decodeAnalysis, encodeAnalysis } from '../server/store';
 import { formatEvidenceValue, quantity, relativeTime, timestamp as formatTimestamp, usd } from '../lib/wallet-data';
-
-const address = '0x' + 'a'.repeat(40);
-const timestamp = '2026-11-28T12:00:00.000Z';
-const id = analysisIdFor(address, 2);
-const dayMs = 86_400_000;
-const daysAgo = (days: number) => new Date(Date.parse(timestamp) - days * dayMs).toISOString();
+import { address, daysAgo, id, snapshot, timestamp } from './server-fixtures';
 
 void test('UT-01 Ethereum address validator', () => {
   for (const value of [address, '0x' + 'aB09'.repeat(10), '0x' + '0'.repeat(40)]) {
@@ -21,32 +15,6 @@ void test('UT-01 Ethereum address validator', () => {
   for (const value of ['', '0x123', '0x' + 'a'.repeat(39), '0x' + 'a'.repeat(41), '0x' + 'g'.repeat(40), address.slice(2), ` ${address}`]) {
     assert.equal(ETHEREUM_ADDRESS.test(value), false, value);
   }
-});
-
-void test('UT-02 lifetime transaction range and recent balance window', async (t) => {
-  const requested = new Map<string, { from: string; to: string }>();
-  const historyTimestamp = '2015-07-30T15:00:00.000Z';
-  const lifetimeTx = {
-    transaction_hash: '0x' + '2'.repeat(64), block_timestamp: historyTimestamp, method: 'Transfer',
-    tokens_sent: [], tokens_received: [], volume_usd: 0,
-  };
-  t.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => {
-    assert.ok(typeof options.body === 'string');
-    const endpoint = new URL(url).pathname.split('/').at(-1)!;
-    const { date } = JSON.parse(options.body) as { date?: { from: string; to: string } };
-    if (date) requested.set(endpoint, date);
-    return Promise.resolve(Response.json({ data: endpoint === 'transactions' ? [lifetimeTx] : [] }));
-  });
-  const record = await createNansenAnalysis(address, lifetimeDays(), 'mock-key');
-  const todayUtc = record.data.asOf.slice(0, 10);
-  const historyStart = new Date(Date.parse(todayUtc) - 89 * dayMs).toISOString().slice(0, 10);
-  assert.deepEqual(requested.get('transactions'), { from: '2015-07-30', to: todayUtc });
-  assert.deepEqual(requested.get('historical-balances'), { from: historyStart, to: todayUtc });
-  assert.equal(lifetimeDays(new Date('2015-07-30T23:59:59Z')), 1);
-  assert.equal(lifetimeDays(new Date('2015-07-31T00:00:00Z')), 2);
-  assert.equal(record.data.transactions[0]?.timestamp, historyTimestamp);
-  assert.equal(record.data.transactionCoverage?.complete, true);
-  assert.equal(record.data.enrichmentCoverage.historicalBalances, true);
 });
 
 void test('UT-03 pagination defaults, boundaries and malformed values', () => {
@@ -114,4 +82,17 @@ void test('UT-06 staking requires a successful wallet-initiated deposit, even wh
   const [verified] = extractStakingPositions({ ...fixture, transactions: [{ ...wrap, method: 'submit' }] });
   assert.equal(verified.verifiedDepositAt, wrap.timestamp);
   assert.equal(verified.verifiedDepositHash, wrap.hash);
+});
+
+void test('UT-08 cache compression round-trips optional fields and Unicode', () => {
+  const record = snapshot();
+  record.data.flows = [
+    { name: address, label: 'Épargne • 東京', incoming: 1, outgoing: 0, interactionCount: 1 },
+    { name: 'other', incoming: 0, outgoing: 2 },
+  ];
+  record.data.transactionCoverage = { complete: false, fetched: 1, limit: 100_000, timedOut: true };
+  const compressed = encodeAnalysis(record);
+  assert.ok(compressed.startsWith('gz:'));
+  assert.deepEqual(decodeAnalysis(compressed), record);
+  assert.deepEqual(decodeAnalysis(JSON.stringify(record)), record);
 });

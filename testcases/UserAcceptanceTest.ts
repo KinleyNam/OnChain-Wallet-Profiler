@@ -16,7 +16,7 @@ test('UAT-02 navigate between analysis views and inspect their content', async (
   for (const [tab, route, content] of [
     ['Activity', 'Activity', 'Transactions'],
     ['Token movements', 'Token-movements', 'Movement summary'],
-    ['Protocols used', 'Protocols-used', 'Aave'],
+    ['Counterparties', 'Counterparties', 'Centralized exchange'],
     ['Profile evidence', 'Profile-evidence', 'Profile evidence'],
     ['Overview', 'Overview', 'Behavioral profile'],
   ]) {
@@ -24,9 +24,19 @@ test('UAT-02 navigate between analysis views and inspect their content', async (
     await expect(page).toHaveURL(new RegExp(`/profiler/${route}\\?address=`));
     await expect(page.getByRole('tab', { name: tab, exact: true })).toHaveAttribute('aria-selected', 'true');
     const panel = page.getByRole('tabpanel');
-    if (tab === 'Protocols used') await expect(panel.getByRole('button', { name: 'View Aave transactions' })).toBeVisible();
-    else await expect(panel.getByText(content, { exact: true }).first()).toBeVisible();
+    await expect(panel.getByText(content, { exact: true }).first()).toBeVisible();
+    if (tab === 'Counterparties') {
+      await expect(panel.getByRole('row')).toHaveCount(2);
+      await expect(panel.getByRole('cell', { name: '1', exact: true })).toBeVisible();
+      await panel.getByRole('button', { name: /^View transactions for 0x/ }).click();
+      const dialog = page.getByRole('dialog', { name: 'Centralized exchange' });
+      await expect(dialog.getByRole('button', { name: `Inspect transaction ${publicHash}` })).toBeVisible();
+      await page.keyboard.press('Escape');
+    }
   }
+  await page.goto(`/profiler/Protocols-used${new URL(page.url()).search}`);
+  await expect(page).toHaveURL(/\/profiler\/Counterparties\?address=/);
+  await expect(page.getByRole('tabpanel').getByText('Centralized exchange', { exact: true })).toBeVisible();
 });
 
 test('UAT-03 display assigned, not assigned and not assessed statuses with evidence', async ({ page }) => {

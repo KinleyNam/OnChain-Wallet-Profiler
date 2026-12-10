@@ -33,3 +33,17 @@ npm.cmd run build
 ```
 
 The backend routes, limitations, and deployment variables are documented in [server/README.md](server/README.md). For deployment, host the persistent API separately from the Vite frontend and set `VITE_API_BASE_URL` to its public HTTPS origin. Keep Redis and provider credentials only in the backend environment.
+
+## Automated testing
+
+Run these commands from the project root.
+
+| Category | Test file | PowerShell command |
+| --- | --- | --- |
+| Unit | [UnitTestCase.ts](testcases/UnitTestCase.ts) | `npm.cmd run test:unit` |
+| Structural | [StructuralTest.ts](testcases/StructuralTest.ts) | `npm.cmd run test:structural` |
+| Functional | [FunctionalTest.ts](testcases/FunctionalTest.ts) | `npm.cmd run test:functional` |
+| Integration | [IntegrationTest.ts](testcases/IntegrationTest.ts) | `npm.cmd run test:integration` |
+| User acceptance | [UserAcceptanceTest.ts](testcases/UserAcceptanceTest.ts) | `npm.cmd run test:uat` |
+
+The functional suite runs in Chromium. The integration suite covers the backend API, provider fixtures, and cache behavior. The user acceptance suite automates the browser scenarios and leaves client sign-off for the reviewer. To install the Playwright browser, run `npx.cmd playwright install chromium`.

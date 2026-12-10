@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 const baseURL = 'http://127.0.0.1:4177';
 
 export default defineConfig({
-  testMatch: ['UserAcceptanceTest.ts', 'FrontendTest.ts'],
+  testMatch: ['UserAcceptanceTest.ts', 'FunctionalTest.ts'],
   outputDir: '../test-results/browser',
   use: { baseURL, browserName: 'chromium', reducedMotion: 'reduce', trace: 'retain-on-failure' },
   webServer: {

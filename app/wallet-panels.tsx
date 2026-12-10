@@ -16,6 +16,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import {
   currentHoldings,
   hasBalanceSnapshot,
@@ -29,7 +30,7 @@ import {
   type WalletData,
 } from '@/lib/wallet-data';
 import './wallet-panels.css';
-import { AllocationCard, chartDollar, CountUp, DualFlowChart, formatCount, MetricCards } from './dashboard-views';
+import { AllocationCard, CountUp, DualFlowChart, formatCount, MetricCards } from './dashboard-views';
 import { knownTokenName, TokenMark, tokenKey } from './token-mark';
 
 const PAGE_SIZE = 10;
@@ -686,70 +687,77 @@ export function TokenMovementsPanel({ data }: { data: WalletData }) {
 
 export const fundFlowMetricLabels = ['Total inflow', 'Total outflow', 'Net flow', 'Top counterparty share'] as const;
 
-export const protocolMetricLabels = ['Protocols used', 'Protocol volume overall', 'Interactions', 'Most used'] as const;
-export const protocolVolumeColumns = ['Protocol', 'Inflow', 'Outflow', 'Total volume', 'Total volume %', 'Interactions'] as const;
-const PROTOCOL_PAGE_SIZE = 8;
-
-export function ProtocolUsagePanel({ data, onProtocol }: { data: WalletData; onProtocol: (name: string) => void }) {
+export function CounterpartiesPanel({ data }: { data: WalletData }) {
   const [page, setPage] = useState(0);
-  const { ranked, total, interactions, mostUsed } = useMemo(() => {
-    const named = data.protocols.filter(({ name, count }) => count > 0 && name !== 'No protocol' && name !== 'Unknown');
-    const byName = new Map(named.map(({ name, count }) => [name, {
-      label: name, count, incoming: 0, outgoing: 0, hasPricing: false,
-    }]));
-    for (const movement of data.movements) {
-      const row = byName.get(movement.protocol);
-      if (!row || movement.usdAvailable === false || !Number.isFinite(movement.usd) || movement.usd < 0) continue;
-      row.hasPricing = true;
-      if (movement.direction === 'in') row.incoming += movement.usd;
-      else row.outgoing += movement.usd;
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<string | null>(null);
+  const { rows, transactions } = useMemo(() => {
+    const labels = new Map(data.flows.map((flow) => [flow.name.toLowerCase(), flow.label]));
+    const transactions = new Map(data.transactions.map((transaction) => [transaction.hash.toLowerCase(), transaction]));
+    const wallet = data.address.toLowerCase();
+    const byAddress = new Map<string, { address: string; label?: string; hashes: Set<string>; movements: Movement[] }>();
+    function add(otherAddress: string | null | undefined, hash: string, movement?: Movement) {
+      const address = otherAddress?.trim().toLowerCase();
+      if (!address || address === wallet || !/^0x[0-9a-f]{40}$/.test(address) || /^0x0{40}$/.test(address) || !hash) return;
+      const row = byAddress.get(address) ?? { address, label: labels.get(address), hashes: new Set<string>(), movements: [] };
+      row.hashes.add(hash.toLowerCase());
+      if (movement) row.movements.push(movement);
+      byAddress.set(address, row);
     }
-    const ranked = [...byName.values()]
-      .map((row) => ({ ...row, volume: row.incoming + row.outgoing }))
-      .sort((a, b) => b.volume - a.volume || Number(b.hasPricing) - Number(a.hasPricing) || b.count - a.count);
-    const mostUsed = ranked.reduce<(typeof ranked)[number] | undefined>(
-      (leader, row) => !leader || row.count > leader.count ? row : leader, undefined,
-    );
+    for (const transaction of transactions.values()) {
+      if (transaction.successful === false) continue;
+      if (transaction.fromAddress?.toLowerCase() === wallet) add(transaction.toAddress, transaction.hash);
+      if (transaction.toAddress?.toLowerCase() === wallet) add(transaction.fromAddress, transaction.hash);
+    }
+    for (const movement of data.movements) {
+      if (transactions.get(movement.hash.toLowerCase())?.successful === false) continue;
+      const otherAddress = movement.direction === 'in' ? movement.from : movement.to;
+      add(movement.counterparty || otherAddress, movement.hash, movement);
+    }
     return {
-      ranked, mostUsed,
-      total: ranked.reduce((sum, row) => sum + row.volume, 0),
-      interactions: ranked.reduce((sum, row) => sum + row.count, 0),
+      rows: [...byAddress.values()].sort((a, b) => b.hashes.size - a.hashes.size || a.address.localeCompare(b.address)),
+      transactions,
     };
-  }, [data.movements, data.protocols]);
+  }, [data]);
 
-  const hasPricing = ranked.some((row) => row.hasPricing);
-  const currentPage = Math.min(page, Math.max(0, Math.ceil(ranked.length / PROTOCOL_PAGE_SIZE) - 1));
-  return <div className="protocol-usage-view">
-    <MetricCards items={[
-      { label: protocolMetricLabels[0], value: { amount: ranked.length, format: formatCount } },
-      { label: protocolMetricLabels[1], value: hasPricing ? { amount: total, format: chartDollar } : ranked.length ? 'Unavailable' : '—' },
-      { label: protocolMetricLabels[2], value: { amount: interactions, format: formatCount } },
-      { label: protocolMetricLabels[3], value: mostUsed?.label ?? '—' },
-    ]} />
-    <DualFlowChart title="Protocols volume" subtitle="Incoming and outgoing totals for priced transfers"
-      items={ranked.filter((row) => row.volume > 0)} unavailable={ranked.length > 0 && !hasPricing}
-      limit={PROTOCOL_PAGE_SIZE} compactAxis emptyMessage={ranked.length ? 'No priced protocol volume was recorded.' : 'No named protocol transactions were found.'} />
-    <section className="panel protocol-volume-panel" aria-label="Protocol volume and interactions">
-      <Table className="ledger-table protocol-volume-table">
-        <caption className="sr-only">Protocol volume from priced transfers in USD. Select a protocol to view its transactions.</caption>
+  const term = query.trim().toLowerCase();
+  const filtered = rows.filter(({ address, label }) => matchesSearch(term, address, label));
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / COUNTERPARTY_PAGE_SIZE) - 1));
+  const selectedRow = rows.find((row) => row.address === selected);
+  const selectedTransactions = [...(selectedRow?.hashes ?? [])].flatMap((hash) => transactions.get(hash) ?? []);
+  const transferOnly = selectedRow?.movements.filter(({ hash }) => !transactions.has(hash.toLowerCase())) ?? [];
+  return <section className="panel flow-panel counterparty-directory">
+      <div className="panel-heading">
+        <h2>Counterparties</h2>
+        <LedgerSearchMenu label="Search counterparties" query={query} onChange={(value) => { setQuery(value); setPage(0); }} />
+      </div>
+      <Table className="ledger-table counterparty-table">
+        <caption className="sr-only">Addresses linked to the wallet in the available transactions and transfers.</caption>
         <TableHeader><TableRow>
-          {protocolVolumeColumns.map((label) => <TableHead key={label} scope="col">{label}</TableHead>)}
+          <TableHead scope="col">Counterparty</TableHead><TableHead scope="col">Interactions</TableHead>
         </TableRow></TableHeader>
         <TableBody>
-          {ranked.slice(currentPage * PROTOCOL_PAGE_SIZE, (currentPage + 1) * PROTOCOL_PAGE_SIZE).map((row) => <TableRow key={row.label}>
-            <TableCell><button type="button" className="protocol-volume-link" aria-label={`View ${row.label} transactions`} onClick={() => onProtocol(row.label)}>{row.label}</button></TableCell>
-            <TableCell>{row.hasPricing ? usd(row.incoming) : '—'}</TableCell>
-            <TableCell>{row.hasPricing ? usd(row.outgoing) : '—'}</TableCell>
-            <TableCell>{row.hasPricing ? usd(row.volume) : '—'}</TableCell>
-            <TableCell>{row.hasPricing && total > 0 ? `${(row.volume / total * 100).toFixed(1)}%` : '—'}</TableCell>
-            <TableCell>{row.count.toLocaleString()}</TableCell>
+          {filtered.slice(currentPage * COUNTERPARTY_PAGE_SIZE, (currentPage + 1) * COUNTERPARTY_PAGE_SIZE).map((row) => <TableRow key={row.address}>
+            <TableCell><button type="button" className="flow-counterparty counterparty-link" aria-label={`View transactions for ${row.address}`} title={row.address} onClick={() => setSelected(row.address)}>
+              {row.label && <b>{row.label}</b>}<small>{shortAddress(row.address)}</small>
+            </button></TableCell>
+            <TableCell>{formatCount(row.hashes.size)}</TableCell>
           </TableRow>)}
-          {!ranked.length && <TableRow><TableCell colSpan={protocolVolumeColumns.length} className="ledger-empty">No named protocol transactions were found.</TableCell></TableRow>}
+          {!filtered.length && <TableRow><TableCell colSpan={2} className="ledger-empty">
+            {term ? 'No counterparties match your search.' : 'No counterparty addresses were found in the available activity.'}
+          </TableCell></TableRow>}
         </TableBody>
       </Table>
-      <Pager page={currentPage} total={ranked.length} pageSize={PROTOCOL_PAGE_SIZE} compact onChange={setPage} />
-    </section>
-  </div>;
+      <Pager page={currentPage} total={filtered.length} pageSize={COUNTERPARTY_PAGE_SIZE} compact onChange={setPage} />
+      <Dialog open={!!selectedRow} onOpenChange={(open) => !open && setSelected(null)}>
+        <DialogContent className="protocol-dialog">
+          <DialogTitle>{selectedRow?.label || 'Counterparty transactions'}</DialogTitle>
+          <DialogDescription>{selectedRow?.address}</DialogDescription>
+          {selectedTransactions.length > 0 && <TransactionTable key={selected} transactions={selectedTransactions} />}
+          {transferOnly.length > 0 && <MovementPanel key={`transfers-${selected}`} movements={transferOnly} title="Linked transfers" />}
+        </DialogContent>
+      </Dialog>
+    </section>;
 }
 
 export function FundFlows({ data }: { data: WalletData }) {

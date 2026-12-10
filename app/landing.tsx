@@ -11,7 +11,7 @@ const views = [
   { label: 'Activity', route: 'Activity', icon: Activity, title: 'Map daily activity', text: 'Explore transactions, timing, and the activity heatmap.' },
   { label: 'Token movements', route: 'Token-movements', icon: ArrowDownUp, title: 'Follow token movements', text: 'Filter incoming and outgoing ETH and token transfers.' },
   { label: 'Fund flows', route: 'Fund-flows', icon: Waves, title: 'Trace fund flows', text: 'See incoming and outgoing value by counterparty.' },
-  { label: 'Protocols used', route: 'Protocols-used', icon: Layers3, title: 'Spot protocol usage', text: 'Inspect attributed interactions and their transactions.' },
+  { label: 'Counterparties', route: 'Counterparties', icon: Layers3, title: 'See who the wallet interacted with', text: 'Inspect wallet and contract addresses and their linked transactions.' },
   { label: 'Risk indicators', route: 'Risk-indicators', icon: ShieldCheck, title: 'Check activity signals', text: 'Review six behavioral indicators with their measured values.' },
   { label: 'Profile evidence', route: 'Profile-evidence', icon: BookOpen, title: 'Inspect the evidence', text: 'Read each rule result and its related transactions.' },
 ];

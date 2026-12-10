@@ -1,5 +1,5 @@
 import './wallet-loading.css';
-import { balanceMetricLabels, fundFlowMetricLabels, protocolMetricLabels, protocolVolumeColumns } from './wallet-panels';
+import { balanceMetricLabels, fundFlowMetricLabels } from './wallet-panels';
 import { activityMetricLabels } from './dashboard-views';
 import { evidenceMetricLabels } from './profile-evidence';
 
@@ -152,14 +152,21 @@ export function WalletLoading({ section }: { section: string }) {
       </div>
     );
   }
-  if (section === 'Fund flows' || section === 'Protocols used') {
-    const isProtocols = section === 'Protocols used';
-    const chartWidths = isProtocols ? [87, 75, 67, 58, 46, 35, 23, 16] : [80, 66, 53, 43, 38, 29];
+  if (section === 'Counterparties') {
+    return <section className="panel flow-panel counterparty-directory wallet-loading" aria-hidden="true">
+      <div className="panel-heading"><h2>Counterparties</h2></div>
+      {Array.from({ length: 7 }, (_, index) => (
+        <div className="loading-row" key={index}><LoadingValue width="long" /><LoadingValue width="short" /></div>
+      ))}
+    </section>;
+  }
+  if (section === 'Fund flows') {
+    const chartWidths = [80, 66, 53, 43, 38, 29];
     return (
-      <div className={`${isProtocols ? 'protocol-usage-view' : 'fund-flows-view'} wallet-loading`} aria-hidden="true">
-        <LoadingMetrics labels={isProtocols ? protocolMetricLabels : fundFlowMetricLabels} hasNotes={!isProtocols} />
+      <div className="fund-flows-view wallet-loading" aria-hidden="true">
+        <LoadingMetrics labels={fundFlowMetricLabels} hasNotes />
         <section className="design-card dual-flow-card">
-          <div className="design-card-title">{isProtocols ? 'Protocols volume' : 'Flow by counterparty'} <span>Incoming and outgoing USD totals</span></div>
+          <div className="design-card-title">Flow by counterparty <span>Incoming and outgoing USD totals</span></div>
           <div className="dual-flow-rows">
             {chartWidths.map((width) => (
               <div className="dual-flow-row loading-token-flow" key={width}>
@@ -169,14 +176,11 @@ export function WalletLoading({ section }: { section: string }) {
             ))}
           </div>
         </section>
-        <section className={`panel ${isProtocols ? 'protocol-volume-panel' : 'flow-panel'}`}>
-          {isProtocols
-            ? <div className="loading-row">{protocolVolumeColumns.map((label) => <span key={label}>{label}</span>)}</div>
-            : <div className="panel-heading"><h2>Counterparties</h2></div>}
-          {Array.from({ length: isProtocols ? 8 : 7 }, (_, index) => (
+        <section className="panel flow-panel">
+          <div className="panel-heading"><h2>Counterparties</h2></div>
+          {Array.from({ length: 7 }, (_, index) => (
             <div className="loading-row" key={index}>
               <LoadingValue /><LoadingValue width="short" /><LoadingValue width="short" /><LoadingValue width="short" /><LoadingValue width="short" />
-              {isProtocols && <LoadingValue width="short" />}
             </div>
           ))}
         </section>

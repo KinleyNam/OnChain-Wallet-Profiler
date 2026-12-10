@@ -61,11 +61,12 @@ function summary(record: AnalysisRecord) {
   };
 }
 
-export function createApi(store: AnalysisStore, allowedOrigin: string | undefined, provider: {
+export function createApi(store: AnalysisStore, configuredOrigin: string | undefined, provider: {
   idFor: (address: string, periodDays: number) => string;
   create: (address: string, periodDays: number) => Promise<AnalysisRecord>;
   getAccountType?: (address: string) => Promise<'externally-owned-account' | 'smart-contract'>;
 }, accessToken?: string) {
+  const allowedOrigin = configuredOrigin?.trim().replace(/\/+$/, '');
   const app = Fastify({ logger: false, bodyLimit: 16 * 1024 });
   const digest = (value: string) => createHash('sha256').update(value).digest();
   const expectedToken = accessToken ? digest(`Bearer ${accessToken}`) : null;
@@ -316,10 +317,9 @@ export function createApi(store: AnalysisStore, allowedOrigin: string | undefine
     if (format !== 'json' && format !== 'pdf') return reply.code(400).send({ error: 'Export format must be json or pdf.' });
     const record = await getRecord(request.params.analysisId, reply);
     if (record) {
-      const riskIndicators = calculateIndicators(record.data);
       reply.header('Content-Disposition', `attachment; filename="wallet-profile-${record.analysisId}.${format}"`);
-      if (format === 'pdf') return reply.type('application/pdf').send(await createProfilePdf(record, riskIndicators));
-      return { ...record, riskIndicators };
+      if (format === 'pdf') return reply.type('application/pdf').send(await createProfilePdf(record));
+      return { ...record, riskIndicators: calculateIndicators(record.data) };
     }
   });
 
