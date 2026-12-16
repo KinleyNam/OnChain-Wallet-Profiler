@@ -1,0 +1,8 @@
+Verification environment note ? 10 December 2026
+
+Operating environment: Windows PowerShell in the OnChain-Wallet-Profiler workspace.
+Node.js: v22.13.0 (satisfies package.json engines >=22.13.0).
+npm: 11.6.2.
+Command: npm run check (npm run lint && npm run test:api && npm run build).
+Outcome: exit code 0; lint completed without diagnostics; node:test reported 10 passed, 0 failed; TypeScript checking and Vite production build completed.
+Worktree note: server/ca4.test.ts was already modified before this report update and was run without modification. The generated docs/ca4-testing-evidence/build-dist directory was temporarily moved outside the repository during the successful lint/check run because Oxlint otherwise analyzes bundled minified JavaScript inside it; the directory was restored unchanged after the run.

@@ -1,0 +1,30 @@
+Terminal output excerpts captured during the 10 December 2026 verification run.
+Repository: 0759aa91e6a3ba4ac7b442b2bde76e806865ec3b plus the pre-existing dirty working tree.
+
+COMMAND: npm run lint
+> onchain-wallet-profiler@0.1.0 lint
+> oxlint
+Exit code: 0
+No diagnostics.
+
+COMMAND: npm run build
+> onchain-wallet-profiler@0.1.0 build
+> tsc --noEmit && vite build
+Vite warning: Node.js 20.18.3 is below supported version 20.19+ or 22.12+.
+Build failed while loading the Vite config: could not load @tailwindcss/oxide-win32-x64-msvc native module; spawn EPERM; could not resolve ../pkg from lightningcss/node/index.js.
+Exit code: 1.
+
+COMMAND: npm audit --offline
+found 0 vulnerabilities
+Exit code: 0.
+Interpretation: this offline response does not verify the current registry advisory database; the broader dependency vulnerability scan is BLOCKED/inconclusive.
+
+COMMAND: npm run test:api (first sandbox attempt)
+The Node test runner stopped before test discovery with spawn EPERM. No test result was produced by this attempt. The rerun after execution approval passed all 10 subtests; see api-tests-2026-12-10.log.
+
+Performance evidence references (three previous executions, 9 December 2026):
+docs/evidence/k6-health-smoke-2026-12-09.log
+docs/evidence/k6-health-execution-2026-12-09.log
+docs/evidence/k6-health-rerun-2026-12-09.log
+Raw logs: 585, 580 and 583 requests (1,748 total), 5 VUs and 30 seconds each; 0 failed HTTP requests; 5,244/5,244 checks passed. Per-run p95 values were 79.14, 64.73 and 64.31 ms.
+The three companion summary JSON files are internally inconsistent; details are in TEST_EXECUTION_SUMMARY.md.

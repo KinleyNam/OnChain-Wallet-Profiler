@@ -4,6 +4,7 @@ import { PDFDocument } from 'pdf-lib';
 import { analysisIdFor, type AnalysisRecord } from './analysis';
 import { createApi } from './api';
 import { calculateIndicators } from './indicators';
+import { classify, isQualifyingHolding } from './classification';
 import { normalizeNansen } from './nansen';
 import { extractStakingPositions } from './profile-pipelines';
 import { decodeAnalysis, encodeAnalysis, type AnalysisStore } from './store';
@@ -108,4 +109,67 @@ void test('wrapping an existing Lido token is not a verified deposit', () => {
   });
   assert.equal(position.active, true);
   assert.equal(position.verifiedDepositAt, null);
+});
+
+void test('profile classification respects the minimum DeFi transaction boundary', () => {
+  const base = {
+    cutoff: timestamp,
+    defiParticipant: {
+      transactions: 4,
+      days: 3,
+      protocolIds: ['protocol-a', 'protocol-b'],
+      actionTypes: ['swap', 'deposit'],
+    },
+  };
+  const below = classify(base).find((profile) => profile.name === 'DeFi participant');
+  assert.equal(below?.score, 60);
+  assert.equal(below?.status, 'NOT_ASSIGNED');
+
+  const atBoundary = classify({
+    ...base,
+    defiParticipant: { ...base.defiParticipant, transactions: 5 },
+  }).find((profile) => profile.name === 'DeFi participant');
+  assert.equal(atBoundary?.score, 60);
+  assert.equal(atBoundary?.status, 'ASSIGNED');
+});
+
+void test('profile classification preserves NOT_ASSESSED when required evidence is missing', () => {
+  const profiles = classify({ cutoff: timestamp });
+  assert.equal(profiles.length, 5);
+  assert.ok(profiles.every((profile) => profile.status === 'NOT_ASSESSED'));
+  assert.ok(profiles.every((profile) => profile.score === null));
+});
+
+void test('long-term holding thresholds accept exact retention and outgoing boundaries', () => {
+  const holding = {
+    tokenId: 'token-a',
+    recognised: true,
+    reconstructable: true,
+    startingBalance: 10,
+    currentBalance: 8,
+    startingPriceUsd: 10,
+    grossOutgoingUnits: 2,
+    minimumBalance: 1,
+  };
+  assert.equal(isQualifyingHolding(holding), true);
+  assert.equal(isQualifyingHolding({ ...holding, currentBalance: 7.99 }), false);
+  assert.equal(isQualifyingHolding({ ...holding, grossOutgoingUnits: 2.01 }), false);
+});
+
+void test('risk indicator detects a burst at exactly eight transactions in ten minutes', () => {
+  const data = wallet();
+  data.transactions = Array.from({ length: 8 }, (_, index) => ({
+    hash: `0x${index}`,
+    timestamp: new Date(Date.parse(timestamp) + index * 60_000).toISOString(),
+    type: `Transfer-${index}`,
+    protocol: 'No protocol',
+    movements: [],
+    value: 0,
+  } satisfies Transaction));
+
+  const indicators = calculateIndicators(data);
+  const burst = indicators.signals.find((signal) => signal.name === 'Transaction burst');
+  assert.equal(burst?.detected, true);
+  assert.equal(burst?.assessed, true);
+  assert.equal(indicators.score, 17);
 });
