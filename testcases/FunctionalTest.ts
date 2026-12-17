@@ -82,6 +82,20 @@ test.describe('Incomplete and empty snapshot', () => {
   });
 });
 
+test.describe('Chainabuse screening', () => {
+  test.use({ scenario: 'abuse-screened' });
+
+  test('Show the entered wallet report and include it in the score', async ({ page }) => {
+    await analyzeWallet(page);
+    await selectTab(page, 'Risk indicators');
+    const screening = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Chainabuse screening' }) });
+    await expect(screening.getByText('1 public report found')).toBeVisible();
+    await expect(screening.getByText(/fixture-direct.*Unchecked/)).toBeVisible();
+    await expect(page.locator('.risk-score-count')).toContainText('2 of 7 indicators triggered');
+    await expect(page.getByText('Direct Chainabuse report', { exact: true })).toBeVisible();
+  });
+});
+
 test.describe('Provider unavailable', () => {
   test.use({ scenario: 'provider-error' });
 

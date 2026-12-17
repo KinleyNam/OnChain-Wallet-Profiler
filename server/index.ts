@@ -6,7 +6,9 @@ import { analysisIdFor } from './analysis';
 import { createWalletAnalysis } from './wallet-provider';
 import { fetchEthereumAddressType } from './alchemy';
 
-config({ path: 'server/.env.local', quiet: true });
+config({ path: ['server/.env.local', '.env'], quiet: true });
+const chainabuseKey = [process.env.CHAINABUSE_API_KEY, process.env.CHAINABUSE_API_KEY1, process.env.CHAINABUSE_API_KEY_1]
+  .map((key) => key?.trim()).find(Boolean);
 const redisUrl = process.env.REDIS_URL;
 if (!redisUrl) {
   console.error('REDIS_URL is required. See server/README.md.');
@@ -46,6 +48,7 @@ const app = createApi(store, process.env.FRONTEND_ORIGIN, {
   create: (address, periodDays) =>
     createWalletAnalysis(address, periodDays, {
       nansenKey,
+      chainabuseKey,
       etherscanKey,
       ethereumRpcUrl,
     }),

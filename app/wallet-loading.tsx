@@ -239,10 +239,10 @@ export function WalletLoading({ section }: { section: string }) {
       <div className="main-grid overview-activity-grid wallet-loading" aria-hidden="true">
         <div className="left-col"><WeeklyChartLoading /></div>
         <div className="right-col overview-activity-side">
-          <LoadingMetrics labels={['Activity signals detected', 'Behavioral risk score']} />
+          <LoadingMetrics labels={['Risk checks triggered', 'Risk score']} />
           <div className="design-card overview-context">
             <span className="dashboard-chip"><LoadingValue width="short" /></span>
-            <p>This band summarizes observed activity signals.</p>
+            <p>This band reflects activity and direct Chainabuse reports.</p>
           </div>
         </div>
       </div>

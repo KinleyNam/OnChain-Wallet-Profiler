@@ -56,9 +56,9 @@ test('UAT-04 show the risk band and all detected, passed and unassessed signals'
   await analyzeWallet(page);
   await selectTab(page, 'Risk indicators');
   await expect(page.getByRole('heading', { name: 'Risk score' })).toBeVisible();
-  await expect(page.locator('.risk-score-gauge .overview-count-final')).toHaveText('17');
+  await expect(page.locator('.risk-score-gauge .overview-count-final')).toHaveText('14');
   await expect(page.locator('.risk-score-badge')).toHaveText('Low risk');
-  await expect(page.locator('.risk-score-count')).toContainText('of 6 indicators triggered');
+  await expect(page.locator('.risk-score-count')).toContainText('of 7 indicators triggered');
   await expect(page.locator('.risk-triggered-list li')).toHaveText([/Counterparty concentration.*83%/]);
   await expect(page.locator('.risk-checks-list li')).toHaveText([
     /Transaction burst/, /Rapid movement of received funds/, /Daily volume increase/,

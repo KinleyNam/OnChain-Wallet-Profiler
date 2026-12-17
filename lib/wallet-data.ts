@@ -1,6 +1,19 @@
 export type Direction = 'in' | 'out';
 
+export const CHAINABUSE_REPORT_SIGNAL = 'Direct Chainabuse report';
+
+export type AbuseReport = {
+  count: number;
+  report?: { id: string; category: string; checked: boolean };
+};
+
+export type AbuseScreening = {
+  checkedAt: string;
+  direct: AbuseReport | null;
+};
+
 export type RiskIndicators = {
+  abuseScreening?: AbuseScreening;
   score: number;
   band: string;
   signals: Array<{ name: string; detected: boolean; value: string; assessed?: boolean }>;
@@ -91,6 +104,7 @@ export type DefiPosition = {
 };
 
 export type WalletData = {
+  abuseScreening?: AbuseScreening;
   balanceSnapshotAvailable?: boolean;
   usdValuation?: 'complete' | 'partial' | 'unavailable';
   transactionCoverage?: { complete: boolean; limit: number; fetched: number; timedOut?: boolean };

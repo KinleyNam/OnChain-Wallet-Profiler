@@ -1,6 +1,6 @@
 import { ChevronDown, CircleAlert, Tag } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { formatEvidenceValue, type RiskIndicators, type Transaction } from '@/lib/wallet-data';
+import { CHAINABUSE_REPORT_SIGNAL, formatEvidenceValue, type RiskIndicators, type Transaction } from '@/lib/wallet-data';
 import type { ProfileResult } from '../server/analysis';
 import { formatCount, MetricCards } from './dashboard-views';
 import { ProfileTransactionProof } from './profile-transaction-proof';
@@ -35,6 +35,7 @@ export function ProfileEvidence({ profiles, indicators, transactionByHash, ruleV
   transactionByHash: Map<string, Transaction>;
   ruleVersion: string;
 }) {
+  const report = indicators.abuseScreening?.direct?.report;
   const triggered = indicators.signals.filter((signal) => signal.detected);
   const assigned = profiles.filter((profile) => profile.assigned).length;
   const scores = profiles.flatMap(({ score, status }) => score !== null && status !== 'NOT_ASSESSED' ? [score] : []);
@@ -50,7 +51,9 @@ export function ProfileEvidence({ profiles, indicators, transactionByHash, ruleV
     <section className="evidence-list" aria-labelledby="profile-evidence-heading">
       <h2 id="profile-evidence-heading">Profile evidence</h2>
       {triggered.map((signal) => <EvidenceRow key={signal.name} name={signal.name} summary={signal.value} status="Triggered" risk>
-        <p>This indicator is calculated from wallet activity. Individual supporting transactions aren’t available for this finding.</p>
+        {signal.name === CHAINABUSE_REPORT_SIGNAL
+          ? <p>This finding comes from Chainabuse public reports. {report && <>Report ID {report.id}.</>}</p>
+          : <p>This indicator is calculated from wallet activity. Individual supporting transactions aren’t available for this finding.</p>}
       </EvidenceRow>)}
       {profiles.map((profile) => <EvidenceRow key={profile.name} name={profile.name} summary={profile.evidence} status={profileStatus(profile)}>
         <ProfileTransactionProof profile={profile} transactionByHash={transactionByHash} />

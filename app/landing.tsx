@@ -12,8 +12,15 @@ const views = [
   { label: 'Token movements', route: 'Token-movements', icon: ArrowDownUp, title: 'Follow token movements', text: 'Filter incoming and outgoing ETH and token transfers.' },
   { label: 'Fund flows', route: 'Fund-flows', icon: Waves, title: 'Trace fund flows', text: 'See incoming and outgoing value by counterparty.' },
   { label: 'Counterparties', route: 'Counterparties', icon: Layers3, title: 'See who the wallet interacted with', text: 'Inspect wallet and contract addresses and their linked transactions.' },
-  { label: 'Risk indicators', route: 'Risk-indicators', icon: ShieldCheck, title: 'Check activity signals', text: 'Review six behavioral indicators with their measured values.' },
+  { label: 'Risk indicators', route: 'Risk-indicators', icon: ShieldCheck, title: 'Check activity signals', text: 'Review activity checks and public reports for the entered address.' },
   { label: 'Profile evidence', route: 'Profile-evidence', icon: BookOpen, title: 'Inspect the evidence', text: 'Read each rule result and its related transactions.' },
+];
+
+const whyUsFeatures = [
+  { icon: Activity, title: 'Wallet behavior analysis', detail: 'See when a wallet was active, what it traded or transferred, and which addresses it interacted with.' },
+  { icon: UserRoundSearch, title: 'Automatic wallet classification', detail: 'See which of five behavioral profiles fit the available evidence, from active trading to long-term holding.' },
+  { icon: ShieldCheck, title: 'Risk assessment', detail: 'See which behavioral checks triggered and whether Chainabuse returned public reports for the entered address.' },
+  { icon: BarChart3, title: 'Easy-to-read visualizations', detail: 'Use weekly charts, activity heatmaps, and balance breakdowns to spot patterns in seconds.' },
 ];
 
 const profiles = [
@@ -36,7 +43,7 @@ const signalCards = [
   { icon: Timer, title: 'Timing checks', detail: 'Repeated minute of activity' },
   { icon: Layers3, title: 'DeFi evidence', detail: 'Verified actions in the profile rules' },
   { icon: ShieldCheck, title: 'Verified receipts', detail: 'On-chain transaction status when available' },
-  { icon: BarChart3, title: 'Activity score', detail: 'Share of six signals detected' },
+  { icon: BarChart3, title: 'Activity score', detail: 'Share of seven checks triggered' },
   { icon: TrendingUp, title: 'Trade P&L', detail: 'Realized results when reported' },
   { icon: FileJson, title: 'JSON export', detail: 'Download the analysis result' },
   { icon: Clock3, title: 'Balance snapshots', detail: 'Historical records when available' },
@@ -576,6 +583,7 @@ export default function Landing() {
             <a href="#how-it-works">How it works</a>
             <a href="#risk">Risk</a>
             <a href="#profiles">Profiles</a>
+            <a className="nav-why-us" href="#why-us">Why Us?</a>
             <a className="nav-cta" href="/profiler/Overview">Open profiler <ArrowRight size={15} /></a>
           </nav>
         </div>
@@ -610,6 +618,28 @@ export default function Landing() {
           <WalletPreview />
         </section>
         <CapabilityCounts />
+        <section className="landing-wrap landing-why-us" id="why-us" aria-labelledby="why-us-title">
+          <div className="section-intro">
+            <h2 id="why-us-title">Why Us?</h2>
+            <p>Go from an Ethereum address to a wallet profile you can verify.</p>
+          </div>
+          <div className="why-us-grid">
+            <article className="why-us-card why-us-evidence" data-reveal="up">
+              <span className="why-us-icon"><BookOpen size={23} aria-hidden="true" /></span>
+              <div>
+                <h3>Explainable results</h3>
+                <p>See the rules, measured values, and available transactions behind the result. If required evidence is missing, you can see which profile checks could not be assessed.</p>
+              </div>
+            </article>
+            {whyUsFeatures.map(({ icon: Icon, title, detail }) => (
+              <article className="why-us-card" key={title} data-reveal="up">
+                <span className="why-us-icon"><Icon size={20} aria-hidden="true" /></span>
+                <h3>{title}</h3>
+                <p>{detail}</p>
+              </article>
+            ))}
+          </div>
+        </section>
         <section className="landing-wrap landing-views" id="views">
           <div className="section-intro"><span>8 views. One wallet.</span><h2>Everything a wallet<br />did, in one place.</h2><p>Open any view and follow the records behind the result.</p></div>
           <div className="view-grid" data-reveal="sequence">
@@ -645,7 +675,7 @@ export default function Landing() {
           <ProfileMarquee />
         </section>
         <section className="landing-wrap landing-risk" id="risk">
-          <div className="section-intro"><span>Activity indicators</span><h2>An activity band, not a verdict.</h2><p>The score is the share of six behavioral signals detected. It is not a fraud, sanction, credit, or investment-risk rating.</p></div>
+          <div className="section-intro"><span>Activity indicators</span><h2>An activity band, not a verdict.</h2><p>The score is the share of seven checks triggered, including direct Chainabuse reports.</p></div>
           <div className="risk-band-grid">
             {riskBands.map((band) => <article className={`risk-band-card risk-band-card-${band.tone}`} key={band.name} data-reveal="up"><div className="risk-band-head"><i /><span>{band.range}</span></div><h3>{band.name}</h3><p>{band.detail}</p></article>)}
           </div>

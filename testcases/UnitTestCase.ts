@@ -17,7 +17,7 @@ void test('UT-01 Ethereum address validator', () => {
   }
 });
 
-void test('UT-03 pagination defaults, boundaries and malformed values', () => {
+void test('UT-02 pagination defaults, boundaries and malformed values', () => {
   assert.deepEqual(parsePagination({}), { limit: 50, offset: 0 });
   assert.deepEqual(parsePagination({ limit: '1', offset: '0' }), { limit: 1, offset: 0 });
   assert.deepEqual(parsePagination({ limit: '100', offset: '250' }), { limit: 100, offset: 250 });
@@ -27,7 +27,7 @@ void test('UT-03 pagination defaults, boundaries and malformed values', () => {
   ]) assert.equal(parsePagination(query), null, JSON.stringify(query));
 });
 
-void test('UT-04 classification evidence deduplicates hashes and qualifies verified wallet activity', () => {
+void test('UT-03 classification evidence deduplicates hashes and qualifies verified wallet activity', () => {
   const tx: PipelineTransaction = {
     hash: '0xabc', timestamp: daysAgo(1), method: 'supply', protocol: 'Aave',
     successful: true, fromAddress: address, tokensSent: [], tokensReceived: [],
@@ -50,7 +50,7 @@ void test('UT-04 classification evidence deduplicates hashes and qualifies verif
   assert.deepEqual(evidence.defiParticipant, { transactions: 1, days: 1, protocolIds: ['aave'], actionTypes: ['supply'] });
 });
 
-void test('UT-05 formatting handles zero, unavailable values, large amounts and dates', () => {
+void test('UT-04 formatting handles zero, unavailable values, large amounts and dates', () => {
   assert.equal(usd(0), '$0.00');
   assert.equal(usd(1_234_567.89), '$1,234,567.89');
   assert.equal(quantity(0), '0');
@@ -64,7 +64,7 @@ void test('UT-05 formatting handles zero, unavailable values, large amounts and 
   assert.equal(relativeTime(daysAgo(1), Date.parse(timestamp)), '1 day ago');
 });
 
-void test('UT-06 staking requires a successful wallet-initiated deposit, even when wstETH is held', () => {
+void test('UT-05 staking requires a successful wallet-initiated deposit, even when wstETH is held', () => {
   const wrap = {
     hash: id, timestamp: daysAgo(1), method: 'wrap(uint256)', protocol: 'Lido',
     successful: true, fromAddress: address, tokensSent: [], tokensReceived: [],
@@ -84,7 +84,7 @@ void test('UT-06 staking requires a successful wallet-initiated deposit, even wh
   assert.equal(verified.verifiedDepositHash, wrap.hash);
 });
 
-void test('UT-08 cache compression round-trips optional fields and Unicode', () => {
+void test('UT-06 cache compression round-trips optional fields and Unicode', () => {
   const record = snapshot();
   record.data.flows = [
     { name: address, label: 'Épargne • 東京', incoming: 1, outgoing: 0, interactionCount: 1 },

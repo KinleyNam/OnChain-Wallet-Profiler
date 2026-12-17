@@ -3,9 +3,11 @@ import type { AnalysisRecord } from './analysis';
 import { createEtherscanAnalysis } from './etherscan';
 import { enrichMovementPrices } from './alchemy-prices';
 import { createNansenAnalysis } from './nansen';
+import { assessAbuse } from './abuse-screening';
 
 export type ProviderSettings = {
   nansenKey?: NansenCredentials;
+  chainabuseKey?: string;
   etherscanKey?: string;
   ethereumRpcUrl?: string;
 };
@@ -66,6 +68,11 @@ function updatePrimaryProfile(record: AnalysisRecord) {
 export function reconcileWalletAnalysis(record: AnalysisRecord): AnalysisRecord {
   reconcileDormancy(record);
   updatePrimaryProfile(record);
+  // Existing cached analyses may still contain the old counterparty results.
+  if (record.data.abuseScreening) {
+    const { checkedAt, direct } = record.data.abuseScreening;
+    record.data.abuseScreening = { checkedAt, direct };
+  }
   return record;
 }
 
@@ -113,6 +120,10 @@ export async function createWalletAnalysis(
   if (!record)
     throw new Error('All configured wallet data providers are unavailable.');
   if (nansen && etherscan) mergeProfiles(record, etherscan);
+  const abuseScreening = settings.chainabuseKey
+    ? assessAbuse(record.address, settings.chainabuseKey)
+    : undefined;
   await enrichMovementPrices(record, settings.ethereumRpcUrl);
+  if (abuseScreening) record.data.abuseScreening = await abuseScreening;
   return reconcileWalletAnalysis(record);
 }

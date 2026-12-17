@@ -1,6 +1,6 @@
 import { CircleCheck } from 'lucide-react';
 import type { CSSProperties } from 'react';
-import { usd, type RiskIndicators, type WalletData } from '@/lib/wallet-data';
+import { CHAINABUSE_REPORT_SIGNAL, usd, type AbuseReport, type RiskIndicators, type WalletData } from '@/lib/wallet-data';
 import { CountUp, formatCount } from './dashboard-views';
 
 const exposureTypes = [
@@ -30,18 +30,28 @@ function counterpartyExposure(flows: WalletData['flows']) {
     .map((item) => ({ ...item, share: item.volume / total * 100 }));
 }
 
+function ChainabuseScreening({ report }: { report: AbuseReport }) {
+  return <section className="design-card">
+    <h2>Chainabuse screening</h2>
+    <p>{report.count ? report.count.toLocaleString() + (report.count === 1 ? ' public report found' : ' public reports found')
+      : 'No public reports found'}</p>
+    {report.report && <p>Report ID {report.report.id} &middot; {report.report.category} &middot; {report.report.checked ? 'Checked by Chainabuse' : 'Unchecked'}</p>}
+  </section>;
+}
+
 export function RiskOverview({ data, indicators }: { data: WalletData; indicators: RiskIndicators }) {
   const { score, band, signals } = indicators;
   const triggered = signals.filter((signal) => signal.detected);
   const passed = signals.filter((signal) => !signal.detected && signal.assessed !== false);
-  const unassessed = signals.filter((signal) => !signal.detected && signal.assessed === false);
+  const unassessed = signals.filter((signal) =>
+    !signal.detected && signal.assessed === false && signal.name !== CHAINABUSE_REPORT_SIGNAL);
   const exposure = counterpartyExposure(data.flows);
 
   return <div className="risk-indicators-view">
     <div className="risk-indicators-summary">
       <section className="design-card risk-score-card">
         <h2>Risk score</h2>
-        <p>Share of indicators triggered</p>
+        <p>Share of checks triggered, including direct Chainabuse reports</p>
         <div className="risk-score-gauge">
           <div className="risk-score-arc" aria-hidden="true" style={{ '--risk-score-angle': `${score * 1.8}deg` } as CSSProperties} />
           <strong><CountUp amount={score} format={formatCount} /></strong>
@@ -66,9 +76,11 @@ export function RiskOverview({ data, indicators }: { data: WalletData; indicator
       </section>
     </div>
 
+    {indicators.abuseScreening?.direct && <ChainabuseScreening report={indicators.abuseScreening.direct} />}
+
     <section className="design-card risk-triggered-card">
       <h2>Triggered indicators</h2>
-      <p>Behavioral patterns found in this wallet’s available history</p>
+      <p>Activity and direct report checks that triggered</p>
       {triggered.length ? <ul className="risk-triggered-list">{triggered.map((signal) => (
         <li key={signal.name}><strong>{signal.name}</strong><p>{signal.value}</p></li>
       ))}</ul> : <p className="risk-panel-empty">No indicators were triggered.</p>}

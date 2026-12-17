@@ -1,0 +1,101 @@
+﻿# GMC AML rulebook alignment notes
+
+Reviewed 16 December 2026 against the current OnChain Wallet Profiler checkout and the 105-page GFSO Anti-Money Laundering and Sanctions Rulebook 2026, Version 1.1. The attached PDF and official download match byte for byte. Page references use the printed numbers. Add one for the PDF viewer page. [GFSO publication](https://gmc.bt/GFSO/legislation/anti-money-laundering-and-sanctions-rulebook-aml)
+
+## Scope and classification
+
+Start with an **on-chain transaction monitoring and evidence tool**. Keep Active trader, Long-term holder, DeFi participant, Staking participant, and Dormant or new wallet as descriptions of observable behavior. A burst of swaps may fit an active trader's history. A large outgoing transfer by a previously quiet wallet may deserve a closer look. The rulebook calls for a risk assessment of the firm and its customers and gives no point system for these wallet profiles. NFTF means non-face-to-face business. It has no relationship to the removed NFT trader category. [Rules 5.1.1, 7.1.1–7.1.3 and 8.6.1, printed pp. 26, 32–37 and 57](https://gmc.bt/pdfs/10.03.2026_1330_GFSO_AML_Rulebook.pdf#page=33)
+
+This review assumes the current site remains a public Ethereum address analyzer. Applicability depends on who operates or uses it, their activities in or from GMC, and their licensing or registration. A regulated deployment would require a firm to establish the applicable obligations, supply private customer context and own its compliance decisions. GFICC separately lists an AML/CFT/CPF Act and Regulations, so verify these and applicable directions before using this mapping operationally. [Rules 1.2.1 and 1.3, printed pp. 4–5](https://gmc.bt/pdfs/10.03.2026_1330_GFSO_AML_Rulebook.pdf#page=5) · [GFICC legislation register](https://gmc.bt/GFSO/gficc/legislation)
+
+## Nansen-only feasibility
+
+Use the structured Nansen API responses as the only external evidence. Calculate the rules in the application, using the records and fields returned for that analysis. The current checkout can also use an Ethereum RPC for receipts, Etherscan for supplemental analysis, and Alchemy for price enrichment when configured. The feasibility decisions below exclude those paths. [Nansen integration](server/nansen.ts) · [Provider selection](server/wallet-provider.ts) · [RPC configuration](server/index.ts)
+
+| Recommendation | Nansen-only decision |
+| --- | --- |
+| Improve coverage and show supporting transactions | **Feasible now.** Show the period retrieved, missing pages or valuations, sample size and transaction hashes. Distinguish “not detected in the assessed records” from “insufficient evidence.” Use “Nansen-reported” for activity, labels and receipt status. |
+| Flag unusual transaction size, frequency, bursts or timing | **Feasible with sufficient history.** Use timestamps, reported action and USD value from the transactions endpoint. Compare with the same wallet's earlier covered period. Evaluate count-based checks even when price-dependent checks are unavailable. A wallet baseline describes observed history, while an expected customer activity baseline requires a firm's records. |
+| Rapid movement and clusters of transfers | **Feasible as observations.** Use time, direction, token contract, amount, transaction hash and observed addresses. Flag quick outgoing activity after incoming transfers of the same asset, or repeated transfers involving the same counterparty. Where transfer order or price is unavailable, limit the claim accordingly. The pattern alone cannot establish that the exact incoming funds were forwarded, or the reason for the transfers. |
+| Direct counterparty or protocol exposure | **Feasible where Nansen provides attribution.** Display the address, Nansen label and basis for the observation. Use addresses or supported mappings for grouping. Unknown labels and any uncertainty about shared ownership remain visible. Full tracing across bridges or multiple hops is outside the current Ethereum-only integration. |
+| Continue the five behavioral profiles | **Conditional.** Preserve the definitions and evidence requirements. Nansen documents a per-transaction lookup that includes fields for sender, destination, receipt status and transfers. Validate Ethereum responses, access, credits and coverage before using it for evidence. The current integration does not use that endpoint. Mark receipt-dependent rules unassessed when the required fields are missing. Balance snapshots alone cannot prove continuous staking, and partial history cannot establish a wallet's first-ever activity. |
+| Incremental refresh | **Feasible within available history.** Use date-range retrieval, an overlapping refresh window, deduplication and a completed-coverage marker. Retry gaps, refresh current balances separately, and reevaluate rolling rules from saved evidence. Check historical reach, pagination, credits and applicable Nansen terms before promising lifetime backfill, permanent storage or wider redistribution. |
+| Official sanctions screening, KYC, beneficial ownership, PEP, source of funds/wealth, customer AML ratings and Travel Rule | **Requires external evidence.** Keep these out of the Nansen-only product scope. Nansen labels can provide counterparty context. Official sanctions confirmation needs applicable official lists and verified identifiers. Customer and transfer compliance require the firm's own private records and processes. |
+
+**Recommended first release.** Improve the evidence and coverage display. Add baseline-based size and frequency checks and direct counterparty context, prioritizing fields already returned by the app's existing calls. Pilot the per-transaction Nansen lookup with a small set of Ethereum fixtures before migrating any rule that currently relies on RPC receipts. This is a source and code review. Live access and data coverage for the account were not tested.
+
+[Nansen transaction history and detail lookup](https://docs.nansen.ai/api/profiler/address-transactions) · [Counterparties](https://docs.nansen.ai/api/profiler/address-counterparties) · [Address labels](https://docs.nansen.ai/api/profiler/address-labels) · [Historical balances](https://docs.nansen.ai/api/profiler/address-historical-balances) · [API credits](https://docs.nansen.ai/getting-started/credits) · [Data redistribution](https://docs.nansen.ai/guides/redistribution-guide) · [GFICC screening guidance](https://gmc.bt/GFSO/gficc/sanctions)
+
+## Gaps in the current code
+
+| Area | Current behavior | Change to make |
+| --- | --- | --- |
+| Profiles | [classification-rules.ts](server/classification-rules.ts) holds application thresholds. [classification.ts](server/classification.ts) and [classification-evidence.ts](server/classification-evidence.ts) use qualified evidence and can return an unassessed result. | Reuse those evidence practices. Use a profile as context for observed activity. Assign institutional customer risk in a workflow with verified customer, product, ownership, jurisdiction and firm-risk information. |
+| Activity score | [indicators.ts](server/indicators.ts) divides triggered signals by all six, even when inputs are missing, and then assigns a risk band. | Label the metric **On-chain activity signals**. Show each result as **Detected**, **Not detected in the assessed records**, **Insufficient evidence**, or **Not applicable**. For example, show **1 triggered · 3 assessed · 3 unavailable**. Use an explicit pending or empty state before analysis. |
+| Event and price coverage | [nansen.ts](server/nansen.ts) tracks retrieval and receipt coverage. The activity indicators read normalized events without the classification pipeline's receipt eligibility rules. | Define eligible events per check. Require a reported successful receipt status for receipt-dependent claims. Under Nansen-only operation, use Nansen-reported status and expose coverage gaps. Keep a missing price separate from a genuine zero and track how much of the observed flow is priced. |
+| Counterparties | [risk-overview.tsx](app/risk-overview.tsx) estimates entity type from provider label text. | Attach source, address and attribution confidence. An unknown address does not establish that a payment came from an unrelated party. Preserve unknown volume as a coverage measure. |
+| Dashboard, API and PDF | [page.tsx](app/page.tsx) displays a behavioral risk band. [api.ts](server/api.ts) and [profile-pdf.ts](server/profile-pdf.ts) calculate indicators from the record. | Use a shared versioned result with cutoff, evidence, findings and coverage across all three. Keep public exports limited to public evidence. |
+| Storage | [analysis.ts](server/analysis.ts) sets a 600-second snapshot TTL. [store.ts](server/store.ts) uses Redis and a local fallback. | Keep the cache for fast display. Store events and assessment versions durably if adding incremental analysis. A regulated deployment also needs durable retention and reconstructible evidence and decisions. |
+
+## Improvements to the six existing signals
+
+The cutoffs currently in the code are project heuristics. The changes below translate rulebook themes into review signals to validate against representative activity. [Rules 5.1.1, 8.6.1–8.6.2 and guidance to 14.2, printed pp. 26, 57–58 and 89–91](https://gmc.bt/pdfs/10.03.2026_1330_GFSO_AML_Rulebook.pdf#page=58)
+
+| Current signal | Proposed change |
+| --- | --- |
+| Transaction burst | Compare a documented window against a sufficiently covered prior baseline. Use Nansen-reported transaction sender and status where available when the claim concerns successful wallet-initiated activity. Store event references and expose insufficient baseline coverage. |
+| Rapid movement of received funds | Match chain and token contract, verify transfers, and consider amounts and event order. Group related transfers. A nearby send of the same token supports a timing observation. Provenance of the exact funds requires stronger evidence. |
+| Counterparty concentration | Show attributed entity or address, priced-flow denominator and unknown share. One exchange or staking provider can naturally dominate wallet flows. |
+| Daily volume increase | Compare eligible priced transfers with a prior baseline that excludes the observation day. Document UTC cutoffs, minimum sample and unavailable prices. Ask a reviewer to assess the transaction's purpose. |
+| Repetitive transaction pattern | Compare normalized actions and optionally supported contract or destination groups. Distinguish routine recurring payments, approvals and swaps from patterns needing review. |
+| Repeated transaction timing | The current implementation groups by minute within the hour across different hours and dates. Label that measure accurately or implement a documented analysis of actual intervals. Treat timing as corroborating context. |
+
+
+## New checks to consider
+
+| Check | Evidence and action | Rulebook connection |
+| --- | --- | --- |
+| Unusual size, frequency or complexity | Compare activity with a wallet's own past behavior. Show amounts, transactions and the baseline for review. An institution can add expected customer activity and explanations. | Rule 8.6.1(a)–(c) and guidance to Rule 14.2. |
+| Clusters of related transfers | Use normalized destinations, timing, amounts and credible entity links. Document why events are grouped, filter known self-transfers or routine batching where supported, and let a reviewer determine whether there is a reasonable explanation. | Rule 8.6.1(b)–(c) and guidance to Rule 14.2. |
+| Third-party routing and obfuscation exposure | Begin with directly traceable transfers and supported service attribution. If adding indirect exposure, show hop count and trace confidence. Use a cross-chain source before drawing conclusions about the other side of a bridge. An unlabeled sender or an ordinary DeFi interaction supplies limited context. | Rule 7.1.2(1)(b)(ii), (iv) and guidance to Rule 14.2. |
+| Sanctions screening | For regulated screening, use applicable official lists and verified identifiers. Distinguish an officially listed chain/address match, a possible entity match, and indirect exposure. Capture list source/version, freshness, match evidence and reviewer disposition. Re-screen when lists update even without new transactions. | Rules 11.1.1 and 11.2.1 and GFICC guidance. |
+| CDD and Travel Rule data gaps | In a firm's own workflow, validate customer and transfer records using verified off-chain data. Route missing mandatory fields through the firm's review process. A public Ethereum lookup cannot establish whether providers exchanged the required information privately. | Rules 8.1.1, 8.3.1, 8.7.1 and 10.3.1–10.3.2. |
+
+[Ongoing monitoring](https://gmc.bt/pdfs/10.03.2026_1330_GFSO_AML_Rulebook.pdf#page=58) · [Suspicious activity guidance](https://gmc.bt/pdfs/10.03.2026_1330_GFSO_AML_Rulebook.pdf#page=90) · [GFICC sanctions sources and guidance](https://gmc.bt/GFSO/gficc/sanctions)
+
+## If a regulated firm adopts the system
+
+- **Customer risk and due diligence.** Use verified identity, beneficial ownership, relationship purpose, expected activity, relevant jurisdictions and products, and the firm's business-risk assessment. Assess customer risk before a relationship starts, periodically and when pertinent risk factors materially change. The firm needs enhanced due diligence for applicable high-risk customers and PEPs, including source of funds and wealth, enhanced monitoring and applicable senior approval. Provide a way to document incomplete CDD and the applicable response. [Rules 7.1.1–7.1.3 and 8.3–8.7](https://gmc.bt/pdfs/10.03.2026_1330_GFSO_AML_Rulebook.pdf#page=33)
+- **CDD threshold and Travel Rule.** Rule 8.1.1(1)(b) specifies USD 15,000 or more as a CDD trigger for an occasional customer transaction for the entities specified there. Other CDD triggers include a new relationship, suspicion, and doubts about previously obtained information. Give this threshold no automatic effect on public wallet findings. Section 10.3 applies to relevant wire transfers, including virtual-asset transfers within scope, and its guidance specifies no de minimis threshold for relevant wire transfers. A wallet address can supply an account number. Verified originator and beneficiary information, payment-chain handling, and checks for missing information require the firm's transfer records or integration. [Rule 8.1.1, printed p. 40](https://gmc.bt/pdfs/10.03.2026_1330_GFSO_AML_Rulebook.pdf#page=41) · [Section 10.3, printed pp. 71–74](https://gmc.bt/pdfs/10.03.2026_1330_GFSO_AML_Rulebook.pdf#page=72)
+- **Investigation and reporting.** Give the Money Laundering Reporting Officer (MLRO) a restricted case view for evidence, investigation steps, decision and rationale. The MLRO independently determines whether reporting is required and records reasons if no report is made. Keep case and filing status out of the public UI and public PDF. Route sanctions matches through their applicable escalation and notification process. Transaction restrictions and freezing require action by authorized parties under the applicable process. [Rules 11.1–11.2, 12.3, 14.2–14.6 and 17.5–17.6](https://gmc.bt/pdfs/10.03.2026_1330_GFSO_AML_Rulebook.pdf#page=90)
+- **Retention and oversight.** Rule 4.5.1 requires applicable records for at least six years from the latest applicable event among report or notification, relationship end and transaction completion. Rule 14.5.1 separately requires details of the specified notifications and reports for at least six years from the report. Preserve source references, coverage, rules and decisions so authorized staff can reconstruct transactions and retrieve records. Protect private records with scoped access, access logs and recovery procedures. Review controls at least annually where Rule 4.1.1 applies. Automated tests provide evidence for that review. [Rules 4.1.1 and 4.5.1–4.5.5, printed pp. 19–24](https://gmc.bt/pdfs/10.03.2026_1330_GFSO_AML_Rulebook.pdf#page=20) · [Rule 14.5.1, printed p. 93](https://gmc.bt/pdfs/10.03.2026_1330_GFSO_AML_Rulebook.pdf#page=94)
+
+## Incremental refresh and testing
+
+1. **Persist facts.** Save chain, canonical transaction hash and event identifier, block/time, verification state, asset and party addresses, pricing provenance, source cutoffs and data coverage. Keep a reliable watermark per source. Fetch with overlap, deduplicate, reconcile chain or provider corrections, and advance the watermark only through the range actually covered.
+2. **Reassess changing rules and inputs.** Add newly verified unique events to lifetime counts. Recalculate rolling windows, ratios and outcomes as time advances or coverage changes. If no new transactions arrive since the last analysis, an existing profile can still lose an expired qualifying event, and an updated list can still change screening. Refresh balances separately when displaying a current snapshot.
+3. **Version assessments.** Record rule ID and version, cutoff, coverage, observed values and evidence references. Institutional screening also needs the list version and decision trail. Keep cache expiry separate from evidence retention.
+4. **Verify behavior before deployment.** Test unknown inputs, failed or duplicate transactions, same-symbol tokens on distinct contracts, sparse baselines, missing prices, ordinary batching, overlaps and retries, chain reorganizations, rolling-window expiry with no new transfers, stale list feeds, possible matches, and access to private records. Compare an incremental result to a full recalculation of the same covered data.
+
+**Suggested release order.** First correct the public risk labels and coverage. Then add evidence links and baseline monitoring. Add durable incremental ingestion when the rule inputs and assessment format are stable. Integrate institutional screening, CDD, Travel Rule and case handling only within a defined regulated deployment. [Rules 5.1.1, 7.1.1(2), 8.6, 11.1–11.2](https://gmc.bt/pdfs/10.03.2026_1330_GFSO_AML_Rulebook.pdf#page=58)
+
+
+## Chapter index
+
+| Chapter and printed pages | Relevance to the profiler |
+| --- | --- |
+| 1–3, pp. 4–18 | Scope, accountability, international standards and definitions. Determine applicability and keep customer, beneficial owner, virtual asset and sanctions terms precise. |
+| 4, pp. 19–25 | General compliance, group obligations, notifications, records, annual AML return, regulator cooperation and employee disclosures. Use for governance and audit design. |
+| 5–6, pp. 26–31 | Documented risk-based approach, firm-level risk assessment and effectiveness of controls. Use the deploying firm's risk assessment to guide monitoring. |
+| 7, pp. 32–39 | Customer risk ratings, relevant factors and prohibited relationships. Requires verified institutional context. |
+| 8, pp. 40–60 | CDD triggers and timing, customer and ownership verification, PEPs, enhanced/simplified/ongoing CDD, failure to complete, and portability. On-chain data can assist with ongoing monitoring. |
+| 9, pp. 61–69 | Third-party reliance, partner due diligence and outsourcing. Review a provider's role and preserve data provenance. |
+| 10, pp. 70–75 | Correspondent banking, Travel Rule, audit, anonymous and nominee accounts. Applies according to licence and activities. |
+| 11, pp. 76–80 | Targeted financial sanctions and applicable international obligations. Requires ongoing screening controls and appropriate action where applicable. |
+| 12–13, pp. 81–88 | MLRO appointment and oversight, reporting and training. Organizational design and access controls for a firm. |
+| 14, pp. 89–93 | Monitoring, internal reporting, independent MLRO decisions, confidentiality and records. Basis for review signals and case workflows. |
+| 15, pp. 94–99 | Registration and supervision of designated non-financial businesses and professions. Sector-specific. |
+| 16, pp. 100–101 | Non-profit organization governance, records and cooperation. Sector-specific. |
+| 17, pp. 102–104 | FIU functions, independence, powers, confidentiality and evidence handling. Institutional interfaces and authorized interactions. |
+
+[Official rulebook table of contents](https://gmc.bt/pdfs/10.03.2026_1330_GFSO_AML_Rulebook.pdf#page=2)

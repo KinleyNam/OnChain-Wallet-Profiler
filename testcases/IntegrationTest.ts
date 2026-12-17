@@ -3,12 +3,13 @@ import { test } from 'node:test';
 import { PDFDocument } from 'pdf-lib';
 import { createClient } from 'redis';
 import { type AnalysisRecord, type ProfileResult } from '../server/analysis';
+import { assessAbuse } from '../server/abuse-screening';
 import { fetchVerifiedReceipts } from '../server/alchemy';
 import { createApi } from '../server/api';
 import { classify } from '../server/classification';
 import { buildClassificationEvidence } from '../server/classification-evidence';
 import { createEtherscanAnalysis } from '../server/etherscan';
-import type { calculateIndicators } from '../server/indicators';
+import { calculateIndicators } from '../server/indicators';
 import { createNansenAnalysis } from '../server/nansen';
 import { connectRedis, decodeAnalysis, encodeAnalysis, type AnalysisStore } from '../server/store';
 import { lifetimeDays } from '../lib/lifetime';
@@ -378,11 +379,66 @@ void test('Risk endpoint returns the score, band and detected or unavailable sig
   const response = await api.inject(`${route}/risk-indicators`);
   assert.equal(response.statusCode, 200);
   const risk = response.json<{ score: number; band: string; signals: ReturnType<typeof calculateIndicators>['signals'] }>();
-  assert.equal(risk.score, 17);
+  assert.equal(risk.score, 14);
   assert.equal(risk.band, 'Low');
-  assert.equal(risk.signals.length, 6);
+  assert.equal(risk.signals.length, 7);
   assert.deepEqual(risk.signals.filter(({ detected }) => detected).map(({ name }) => name), ['Counterparty concentration']);
   assert.equal(risk.signals.find(({ name }) => name === 'Repeated transaction timing')?.assessed, false);
+});
+
+void test('Chainabuse screens only the entered address and applies a direct report once', async (t) => {
+  const { api, store } = setup();
+  t.after(() => api.close());
+  const record = snapshot();
+  const counterparty = '0x' + 'b'.repeat(40);
+  record.data.flows = [{ name: counterparty, incoming: 1, outgoing: 0 }];
+  let count = 3;
+  let lookups = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string | URL, options: RequestInit) => {
+    const request = new URL(url);
+    assert.equal(request.hostname, 'api.chainabuse.com');
+    assert.equal(request.searchParams.get('address'), address);
+    assert.equal(request.searchParams.get('chain'), 'ETH');
+    assert.equal(new Headers(options.headers).get('authorization'), 'Basic ' + Buffer.from('fixture:fixture').toString('base64'));
+    lookups++;
+    return Response.json({
+      count, reports: count ? [{ id: 'fixture-report', scamCategory: 'Phishing', checked: false }] : [],
+    });
+  });
+  record.data.abuseScreening = await assessAbuse(record.address, 'fixture');
+  assert.equal(lookups, 1);
+  await store.put(record, 600);
+  const response = await api.inject(route + '/risk-indicators');
+  assert.equal(response.statusCode, 200);
+  const indicators = response.json<ReturnType<typeof calculateIndicators>>();
+  assert.deepEqual(indicators.abuseScreening, record.data.abuseScreening);
+  assert.equal(indicators.signals.length, 7);
+  assert.equal(indicators.signals.at(-1)?.name, 'Direct Chainabuse report');
+  assert.equal(indicators.signals.at(-1)?.detected, true);
+  const otherHits = indicators.signals.slice(0, -1).filter(({ detected }) => detected).length;
+  assert.equal(indicators.score, Math.round((otherHits + 1) * 100 / 7));
+  assert.equal((await api.inject(route + '/export?format=pdf')).statusCode, 200);
+  assert.equal(lookups, 1);
+
+  count = 0;
+  record.data.abuseScreening = await assessAbuse(record.address, 'fixture');
+  assert.equal(lookups, 2);
+  assert.equal(calculateIndicators(record.data).signals.at(-1)?.detected, false);
+});
+
+void test('A Chainabuse quota error adds no points and produces no screening result', async (t) => {
+  const { data } = snapshot();
+  let lookups = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    lookups++;
+    return new Response(null, { status: 429 });
+  });
+  data.abuseScreening = await assessAbuse(data.address, 'fixture');
+  assert.equal(lookups, 1);
+  const risk = calculateIndicators(data);
+  assert.equal(risk.score, 0);
+  assert.equal(risk.abuseScreening, undefined);
+  assert.equal(risk.signals.at(-1)?.detected, false);
 });
 
 void test('Retrieval status distinguishes complete, capped and timed-out histories', async (t) => {

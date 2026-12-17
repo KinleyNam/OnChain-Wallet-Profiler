@@ -212,7 +212,7 @@ export async function createProfilePdf(record: AnalysisRecord) {
 
   rule(y + 13);
   note('Profile decision', assigned ? record.primaryProfile : 'No profile assigned in this snapshot.');
-  note('Behavioral risk', `${risk.score}/100, ${risk.band}. ${detected} of ${risk.signals.length} signals triggered.`);
+  note('Risk score', `${risk.score}/100, ${risk.band}. ${detected} of ${risk.signals.length} signals triggered.`);
   if (data.firstActivity && data.lastActivity) {
     note('Observed dates', `${data.firstActivity.slice(0, 10)} to ${data.lastActivity.slice(0, 10)} (UTC).`);
   }
@@ -224,6 +224,7 @@ export async function createProfilePdf(record: AnalysisRecord) {
   text(`${detected} of ${risk.signals.length} triggered  |  ${assessed} of ${risk.signals.length} assessable`, margin + 15, y - 47, 9, colors[0]);
   y -= 78;
 
+  const reportDetail = risk.abuseScreening?.direct?.report;
   const support = [
     { threshold: 'At least 8 transactions in a 10-minute window.', detail: evidence.burst ? `Busiest window: ${utc(evidence.burst.start)} to ${utc(evidence.burst.end)}.` : '' },
     { threshold: 'At least 3 outgoing transfers within 10 minutes of receiving the same asset.', detail: evidence.firstRapidElapsedMs != null ? `The first linked receive/send pair was ${number.format(Math.round(evidence.firstRapidElapsedMs / 1000))} seconds apart.` : '' },
@@ -231,14 +232,25 @@ export async function createProfilePdf(record: AnalysisRecord) {
     { threshold: 'Peak daily USD value at least 3x the daily average.', detail: evidence.peakDay ? `Peak day: ${evidence.peakDay[0]} UTC. Recorded value: ${usd(evidence.peakDay[1])}. Average: ${usd(evidence.averageVolume)} per observed transaction day.` : '' },
     { threshold: 'One transaction type accounts for at least 70% of activity, with at least 5 transactions.', detail: '' },
     { threshold: 'One minute of the hour accounts for at least 25% of activity, with at least 5 transactions.', detail: evidence.busiestMinute ? `Most common UTC minute of the hour: :${evidence.busiestMinute}.` : '' },
+    {
+      threshold: 'At least one public report for the analyzed Ethereum address.',
+      detail: reportDetail ? 'Report ID ' + reportDetail.id + ' | ' + reportDetail.category +
+        ' | ' + (reportDetail.checked ? 'Checked by Chainabuse' : 'Unchecked') : '',
+    },
   ];
   for (const [index, signal] of risk.signals.entries()) {
     if (!signal.detected) continue;
     const proof = support[index];
     card(signal.name, 'Triggered', [signal.value, proof.threshold, proof.detail]);
   }
-  if (!detected) note('Result', 'No risk indicators triggered in the available records.');
-  note('Score method', 'The score uses all six signals as its denominator. It summarizes behavioral patterns observed in the available records.');
+  if (!detected) note('Result', 'No indicators triggered in the available records.');
+  note('Score method', 'The score uses all seven checks as its denominator. Each triggered check contributes equally.');
+
+  if (risk.abuseScreening?.direct) {
+    const { direct, checkedAt } = risk.abuseScreening;
+    note('Chainabuse', 'Public report screening at ' + utc(checkedAt));
+    if (!direct.count) note('Direct reports', 'No public reports found for this address.');
+  }
 
   header('profiles');
   panel(margin, y, contentWidth, 60, palette.lavender);

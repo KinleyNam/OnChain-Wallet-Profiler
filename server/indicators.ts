@@ -1,4 +1,4 @@
-import type { RiskIndicators, WalletData } from '../lib/wallet-data';
+import { CHAINABUSE_REPORT_SIGNAL, type RiskIndicators, type WalletData } from '../lib/wallet-data';
 
 export function calculateIndicators(data: WalletData): RiskIndicators {
   return analyzeIndicators(data).risk;
@@ -74,6 +74,9 @@ export function analyzeIndicators(data: WalletData) {
     !peak || minute[1] > peak[1] ? minute : peak, undefined);
   const repeatedMinuteShare = busiestMinute ? busiestMinute[1] / count : 0;
 
+  const screening = data.abuseScreening;
+  const direct = screening?.direct;
+  const reportCount = direct?.count ?? 0;
   const signals = [
     { name: 'Transaction burst', detected: burst >= 8, assessed: count > 0, value: `${burst} transactions in the busiest 10-minute window` },
     { name: 'Rapid movement of received funds', detected: rapidMovements >= 3, assessed: hasMovementSamples, value: `${rapidMovements} outgoing transfers within 10 minutes of receiving the same asset` },
@@ -81,10 +84,18 @@ export function analyzeIndicators(data: WalletData) {
     { name: 'Daily volume increase', detected: volumeSpike >= 3, assessed: averageVolume > 0, value: `${volumeSpike.toFixed(1)}× the average daily volume at the peak` },
     { name: 'Repetitive transaction pattern', detected: enoughRepetitionSamples && repeatedTypeShare >= 0.7, assessed: enoughRepetitionSamples, value: enoughRepetitionSamples ? `${mostRepeatedType[0]} represents ${Math.round(repeatedTypeShare * 100)}% of transactions` : 'At least 5 transactions are required' },
     { name: 'Repeated transaction timing', detected: enoughRepetitionSamples && repeatedMinuteShare >= 0.25, assessed: enoughRepetitionSamples, value: enoughRepetitionSamples ? `${Math.round(repeatedMinuteShare * 100)}% share at the most repeated minute` : 'At least 5 transactions are required' },
+    {
+      name: CHAINABUSE_REPORT_SIGNAL,
+      detected: reportCount > 0,
+      assessed: direct != null,
+      value: direct == null ? '' : reportCount === 1 ? '1 public report found for this address'
+        : reportCount + ' public reports found for this address',
+    },
   ];
   const score = Math.round((signals.filter((signal) => signal.detected).length / signals.length) * 100);
   const risk: RiskIndicators = {
     score,
+    ...(screening && direct ? { abuseScreening: { checkedAt: screening.checkedAt, direct } } : {}),
     band: score >= 60 ? 'High' : score >= 30 ? 'Moderate' : 'Low',
     signals,
   };

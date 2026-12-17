@@ -527,12 +527,12 @@ export default function Home() {
                 <div className="left-col">{activityChart}</div>
                 <div className="right-col overview-activity-side">
                   <MetricCards items={[
-                    { label: 'Activity signals detected', value: { amount: riskSignals.filter((signal) => signal.detected).length, format: (value) => `${Math.round(value)} / ${riskSignals.length}` }, tone: 'overview-lavender' },
-                    { label: 'Behavioral risk score', value: { amount: riskScore, format: (value) => `${Math.round(value)}/100` }, tone: 'overview-lavender' },
+                    { label: 'Risk checks triggered', value: { amount: riskSignals.filter((signal) => signal.detected).length, format: (value) => `${Math.round(value)} / ${riskSignals.length}` }, tone: 'overview-lavender' },
+                    { label: 'Risk score', value: { amount: riskScore, format: (value) => `${Math.round(value)}/100` }, tone: 'overview-lavender' },
                   ]} />
                   <div className={`design-card overview-context risk-tone-${riskBand.toLowerCase()}`}>
                     <button type="button" className="dashboard-chip" onClick={() => updateRoute('risk')}><span className="profile-risk-dot" /> {riskBand} risk</button>
-                    <p>This band summarizes observed activity signals.</p>
+                    <p>This band reflects activity and direct Chainabuse reports.</p>
                   </div>
                 </div>
               </div>
@@ -623,9 +623,9 @@ export default function Home() {
                       </p>
                     </div>
                     <div>
-                      <h3>Behavioral anomaly score</h3>
+                      <h3>Risk score</h3>
                       <p>
-                        Read this activity indicator alongside the supporting
+                        Read the risk score alongside the supporting
                         evidence and available history. It is not a fraud,
                         sanction, credit, security or investment-risk rating.
                       </p>

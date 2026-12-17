@@ -9,7 +9,7 @@ import type { Movement, Transaction } from '../lib/wallet-data';
 
 export const address = '0x742d35Cc6634C0532925a3b844Bc454e4438f44e';
 export const publicHash = '0x6804c229762c56c8c3ce3ca81c484e6aef1b2bc8cd7b5e304f3f661bc8833c8d';
-type Scenario = 'standard' | 'recent' | 'empty' | 'provider-error';
+type Scenario = 'standard' | 'recent' | 'empty' | 'provider-error' | 'abuse-screened';
 export const providerErrorDetail = 'fixture-only provider detail';
 
 function analysisFixture(analysisId: string, periodDays: number, partial: boolean, scenario: Scenario): AnalysisRecord {
@@ -49,6 +49,13 @@ function analysisFixture(analysisId: string, periodDays: number, partial: boolea
   }
   data.transactionCoverage = { complete: !partial, fetched: data.transactions.length, limit: partial ? data.transactions.length : 100_000 };
   data.verifiedTransactionCoverage = !partial;
+
+  if (scenario === 'abuse-screened') {
+    data.abuseScreening = {
+      checkedAt: cutoff,
+      direct: { count: 1, report: { id: 'fixture-direct', category: 'Phishing', checked: false } },
+    };
+  }
 
   const profiles = classify(partial ? { cutoff } : {
     cutoff,
