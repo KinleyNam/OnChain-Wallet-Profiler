@@ -1,6 +1,0 @@
-﻿Frontend smoke check — 9 December 2026
-Environment: local Vite server on localhost:3002; Microsoft Edge headless.
-Route: /profiler/Overview
-Observed result: OnChain Wallet Profiler loaded, the wallet address field and Analyze button rendered, and the empty-wallet state displayed its expected prompt.
-Outcome: Initial-page render passed. No wallet was submitted, so this does not verify analysis submission, results rendering, provider data accuracy, or user acceptance.
-Evidence image: frontend-profiler-smoke-2026-12-09.png
