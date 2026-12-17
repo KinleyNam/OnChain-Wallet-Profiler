@@ -41,7 +41,9 @@ The evidence pipelines use Nansen snapshots to reconstruct 90-day token retentio
 
 ## Deployment
 
-Deploy the API as a persistent Node service, separately from the Vite frontend on Vercel. Set `REDIS_URL`, the available provider keys, `API_HOST=0.0.0.0`, `API_PORT`, and `FRONTEND_ORIGIN` in the backend host's private environment settings. Set `VITE_API_BASE_URL` to the public HTTPS backend origin when building the frontend. Never put backend secrets in a `VITE_` variable. Redis snapshots expire after 10 minutes. Add authentication and distributed rate limiting before offering public live analyses.
+Deploy the API as a persistent Node service, separately from the Vite frontend on Vercel. Use Node 22, `npm ci` to install dependencies, and `npm run start:api` to start the API. On Render, set the health check path to `/api/v1/health` and use Render's `PORT` value. Set `API_PORT` only to override the port explicitly.
+
+Set `API_HOST=0.0.0.0`, `REDIS_URL`, the provider credentials, `FRONTEND_ORIGIN` (the exact frontend HTTPS origin), and `PROFILER_ACCESS_TOKEN` in the backend host's environment settings. Set `VITE_API_BASE_URL` to the public HTTPS backend origin when building the frontend. Keep provider credentials and the access token in the backend environment. Redis snapshots expire after 10 minutes. Add authentication and distributed rate limiting before offering public live analyses.
 
 Nansen credit failover: configure `NANSEN_API_KEY1` through `NANSEN_API_KEY4` in `server/.env.local` (or the backend environment). The legacy `NANSEN_API_KEY` is also supported and takes priority. Credit/payment failures retry the same request with the next key, including pagination and enrichment. Exhausted keys are skipped across analyses in the same server process for five minutes, then become eligible again; restarting the API resets this state. Ordinary rate limits, authentication failures, and permission errors do not rotate keys. If every key is exhausted, the existing Etherscan fallback applies when configured.
 

@@ -13,9 +13,9 @@ if (!redisUrl) {
   process.exit(1);
 }
 
-const port = Number(process.env.API_PORT ?? 3001);
+const port = Number(process.env.API_PORT ?? process.env.PORT ?? 3001);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
-  console.error('API_PORT must be a valid TCP port.');
+  console.error('The API port must be a valid TCP port. Check API_PORT or PORT.');
   process.exit(1);
 }
 

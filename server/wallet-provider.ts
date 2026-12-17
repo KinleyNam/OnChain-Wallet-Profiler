@@ -10,6 +10,9 @@ export type ProviderSettings = {
   ethereumRpcUrl?: string;
 };
 
+export class WalletAnalysisTimeout extends Error {}
+const PROVIDER_BUDGET_MS = 5 * 60_000;
+
 function mergeProfiles(target: AnalysisRecord, candidate: AnalysisRecord) {
   for (const profile of candidate.profiles) {
     const index = target.profiles.findIndex((item) => item.name === profile.name);
@@ -84,6 +87,7 @@ export async function createWalletAnalysis(
   periodDays: number,
   settings: ProviderSettings,
 ): Promise<AnalysisRecord> {
+  const deadline = AbortSignal.timeout(PROVIDER_BUDGET_MS);
   const [nansen, etherscan] = await Promise.all([
     settled(
       'Nansen',
@@ -92,17 +96,20 @@ export async function createWalletAnalysis(
         periodDays,
         settings.nansenKey,
         settings.ethereumRpcUrl,
+        deadline,
       ) : undefined,
     ),
     settled(
       'Etherscan',
       settings.etherscanKey
-        ? createEtherscanAnalysis(address, periodDays, settings.etherscanKey)
+        ? createEtherscanAnalysis(address, periodDays, settings.etherscanKey, deadline)
         : undefined,
     ),
   ]);
 
   const record = nansen ?? etherscan;
+  if (!record && deadline.aborted)
+    throw new WalletAnalysisTimeout('The data providers did not return wallet history in time. Try again shortly.');
   if (!record)
     throw new Error('All configured wallet data providers are unavailable.');
   if (nansen && etherscan) mergeProfiles(record, etherscan);

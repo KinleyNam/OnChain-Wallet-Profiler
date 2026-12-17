@@ -25,9 +25,6 @@ type RpcResponse = {
   error?: { message?: string };
 };
 
-const wait = (milliseconds: number) =>
-  new Promise((resolve) => setTimeout(resolve, milliseconds));
-
 export async function fetchEthereumAddressType(
   rpcUrl: string,
   address: string,
@@ -75,6 +72,7 @@ export async function fetchVerifiedReceipts(
   rpcUrl: string,
   hashes: string[],
   retryDelayMs = RECEIPT_RETRY_DELAY_MS,
+  signal?: AbortSignal,
 ): Promise<VerifiedReceipt[]> {
   const unique = [...new Set(hashes.map((hash) => hash.toLowerCase()))];
   if (unique.length > MAX_RECEIPTS_PER_ANALYSIS) {
@@ -83,12 +81,17 @@ export async function fetchVerifiedReceipts(
     );
   }
   const receipts = new Map<string, VerifiedReceipt>();
+  let stopReason: string | undefined;
   batches: for (let start = 0; start < unique.length; start += RECEIPT_BATCH_SIZE) {
     let pending = unique.slice(start, start + RECEIPT_BATCH_SIZE);
+    const batchSize = pending.length;
     for (let attempt = 0; pending.length && attempt < RECEIPT_RETRY_ATTEMPTS; attempt++) {
-      if (attempt > 0) await wait(retryDelayMs * 2 ** (attempt - 1));
       let response: Response;
+      let body: RpcResponse[] | undefined;
       try {
+        if (attempt > 0) await wait(retryDelayMs * 2 ** (attempt - 1), undefined, { signal });
+        signal?.throwIfAborted();
+        const timeout = AbortSignal.timeout(30_000);
         response = await fetch(rpcUrl, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -100,16 +103,21 @@ export async function fetchVerifiedReceipts(
               params: [hash],
             })),
           ),
-          signal: AbortSignal.timeout(30_000),
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
+        if (response.ok) body = await response.json() as RpcResponse[];
       } catch (error) {
+        if (signal?.aborted) {
+          stopReason = 'receipt verification time budget expired';
+          break batches;
+        }
         const transient = error instanceof Error &&
           /abort|timeout|network|fetch failed|socket|connection/i.test(
             `${error.name} ${error.message}`,
           );
         if (transient && attempt === 0) continue;
         if (transient && receipts.size) {
-          console.warn(`Ethereum receipt verification stopped after ${receipts.size} verified transactions; the remaining receipts are unavailable.`);
+          stopReason = 'RPC connection error or timeout';
           break batches;
         }
         throw error;
@@ -118,12 +126,11 @@ export async function fetchVerifiedReceipts(
         if (retryableStatus(response.status) && attempt + 1 < RECEIPT_RETRY_ATTEMPTS)
           continue;
         if (retryableStatus(response.status) && receipts.size) {
-          console.warn(`Ethereum receipt verification stopped after ${receipts.size} verified transactions; the remaining receipts are unavailable.`);
+          stopReason = `RPC returned HTTP ${response.status}`;
           break batches;
         }
         throw new Error(`Ethereum receipt request failed (${response.status}).`);
       }
-      const body = (await response.json()) as RpcResponse[];
       if (!Array.isArray(body))
         throw new Error('Ethereum receipt response was invalid.');
       const byId = new Map(body.map((item) => [item.id, item]));
@@ -149,9 +156,9 @@ export async function fetchVerifiedReceipts(
       }
       pending = retry;
     }
-    if (pending.length) {
+    if (pending.length === batchSize) {
       if (receipts.size) {
-        console.warn(`Ethereum receipt verification stopped after ${receipts.size} verified transactions; the remaining receipts are unavailable.`);
+        stopReason = 'RPC returned no receipts for a batch after retries';
         break;
       }
       throw new Error(
@@ -159,8 +166,14 @@ export async function fetchVerifiedReceipts(
       );
     }
   }
+  if (receipts.size < unique.length) {
+    const reason = stopReason ? ` Stopped early: ${stopReason}.` : ' Some receipts were still unavailable after retries.';
+    console.warn(`Ethereum receipt verification: ${receipts.size} of ${unique.length} verified, ${unique.length - receipts.size} unavailable.${reason}`);
+  }
   return unique.flatMap((hash) => {
     const receipt = receipts.get(hash);
     return receipt ? [receipt] : [];
   });
 }
+import { setTimeout as wait } from 'node:timers/promises';
+

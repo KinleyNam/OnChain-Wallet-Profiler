@@ -1,6 +1,6 @@
 import { ChevronDown, CircleAlert, Tag } from 'lucide-react';
 import type { ReactNode } from 'react';
-import type { RiskIndicators, Transaction } from '@/lib/wallet-data';
+import { formatEvidenceValue, type RiskIndicators, type Transaction } from '@/lib/wallet-data';
 import type { ProfileResult } from '../server/analysis';
 import { formatCount, MetricCards } from './dashboard-views';
 import { ProfileTransactionProof } from './profile-transaction-proof';
@@ -59,7 +59,7 @@ export function ProfileEvidence({ profiles, indicators, transactionByHash, ruleV
         {Object.keys(profile.variables).length > 0 && <details className="evidence-values">
           <summary>Measured values</summary>
           <dl>{Object.entries(profile.variables).map(([name, value]) => <div key={name}>
-            <dt>{name.replaceAll('_', ' ')}</dt><dd>{value == null ? 'Unavailable' : typeof value === 'boolean' ? (value ? 'Yes' : 'No') : value.toLocaleString()}</dd>
+            <dt>{name.replaceAll('_', ' ')}</dt><dd>{formatEvidenceValue(value)}</dd>
           </div>)}</dl>
         </details>}
       </EvidenceRow>)}

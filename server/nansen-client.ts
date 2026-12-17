@@ -10,9 +10,6 @@ export class NansenRequestError extends Error {
   }
 }
 
-const wait = (milliseconds: number) =>
-  new Promise((resolve) => setTimeout(resolve, milliseconds));
-
 function transientNetworkError(error: unknown) {
   return error instanceof Error &&
     /abort|timeout|network|fetch failed|socket|connection/i.test(
@@ -24,27 +21,30 @@ async function post(
   url: string,
   payload: Record<string, unknown>,
   key: string,
+  signal?: AbortSignal,
 ) {
   let lastError: unknown;
   for (let attempt = 0; attempt < TRANSIENT_ATTEMPTS; attempt++) {
     try {
+      signal?.throwIfAborted();
+      const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', apikey: key },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       if (RETRYABLE_STATUS.has(response.status) && attempt + 1 < TRANSIENT_ATTEMPTS) {
         await response.body?.cancel();
-        await wait(500 * 2 ** attempt);
+        await wait(500 * 2 ** attempt, undefined, { signal });
         continue;
       }
       return response;
     } catch (error) {
       lastError = error;
-      if (!transientNetworkError(error) || attempt + 1 === TRANSIENT_ATTEMPTS)
+      if (signal?.aborted || !transientNetworkError(error) || attempt + 1 === TRANSIENT_ATTEMPTS)
         throw error;
-      await wait(500 * 2 ** attempt);
+      await wait(500 * 2 ** attempt, undefined, { signal });
     }
   }
   throw lastError;
@@ -70,13 +70,13 @@ export class NansenClient {
       .map((key) => key.trim()).filter(Boolean))];
   }
 
-  async request(url: string, payload: Record<string, unknown>, endpoint: string): Promise<Response> {
+  async request(url: string, payload: Record<string, unknown>, endpoint: string, signal?: AbortSignal): Promise<Response> {
     const start = this.active;
     for (let offset = 0; offset < this.keys.length; offset++) {
       const index = (start + offset) % this.keys.length;
       const key = this.keys[index];
       if ((this.exhausted.get(key) ?? 0) > Date.now()) continue;
-      const response = await post(url, payload, key);
+      const response = await post(url, payload, key, signal);
       if (response.ok) return response;
       // Inspect errors locally, but never log provider bodies or credentials.
       const body = (await response.text()).toLowerCase().replace(/[_-]/g, ' ');
@@ -91,3 +91,5 @@ export class NansenClient {
     throw new Error('Nansen credits are exhausted for all configured API keys. Add credits and retry in five minutes or restart the API.');
   }
 }
+import { setTimeout as wait } from 'node:timers/promises';
+

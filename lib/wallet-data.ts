@@ -93,7 +93,7 @@ export type DefiPosition = {
 export type WalletData = {
   balanceSnapshotAvailable?: boolean;
   usdValuation?: 'complete' | 'partial' | 'unavailable';
-  transactionCoverage?: { complete: boolean; limit: number; fetched: number };
+  transactionCoverage?: { complete: boolean; limit: number; fetched: number; timedOut?: boolean };
   verifiedTransactionCoverage?: boolean;
   transactions: Transaction[];
   movements: Movement[];
@@ -151,6 +151,12 @@ export const usd = (value: number) =>
 
 export const quantity = (value: number) =>
   value.toLocaleString('en-US', { maximumFractionDigits: 6 });
+
+export function formatEvidenceValue(value: number | string | boolean | null | undefined) {
+  if (value == null) return 'Unavailable';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  return value.toLocaleString();
+}
 
 export const timestamp = (value: string) =>
   new Date(value).toLocaleString('en-US', {

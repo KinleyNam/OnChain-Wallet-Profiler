@@ -8,23 +8,24 @@ import {
 } from './analysis';
 import type { AnalysisStore } from './store';
 import { calculateIndicators } from './indicators';
-import { reconcileWalletAnalysis } from './wallet-provider';
+import { reconcileWalletAnalysis, WalletAnalysisTimeout } from './wallet-provider';
 import { lifetimeDays } from '../lib/lifetime';
 
 type IdParams = { analysisId: string };
 type ProtocolParams = IdParams & { protocolId: string };
 type PageQuery = { limit?: string; offset?: string };
 
-function page(query: PageQuery) {
+export function parsePagination(query: PageQuery) {
+  if ((query.limit !== undefined && !/^\d+$/.test(query.limit)) ||
+      (query.offset !== undefined && !/^\d+$/.test(query.offset))) return null;
   const limit = query.limit === undefined ? 50 : Number(query.limit);
   const offset = query.offset === undefined ? 0 : Number(query.offset);
-  if (!Number.isInteger(limit) || limit < 1 || limit > 100 ||
-      !Number.isInteger(offset) || offset < 0) return null;
+  if (limit < 1 || limit > 100 || !Number.isSafeInteger(offset)) return null;
   return { limit, offset };
 }
 
 function paginate<T>(items: T[], query: PageQuery) {
-  const selected = page(query);
+  const selected = parsePagination(query);
   if (!selected) return null;
   return {
     items: items.slice(selected.offset, selected.offset + selected.limit),
@@ -104,6 +105,10 @@ export function createApi(store: AnalysisStore, allowedOrigin: string | undefine
       return;
     }
     console.error('API error:', error instanceof Error ? error.message : 'unknown error');
+    if (error instanceof WalletAnalysisTimeout) {
+      reply.code(504).send({ code: 'ANALYSIS_TIMEOUT', error: error.message });
+      return;
+    }
     const message = error instanceof Error ? error.message : '';
     if (message.startsWith('Nansen credits are exhausted for all configured API keys.')) {
       reply.code(503).send({ error: message });
@@ -251,13 +256,13 @@ export function createApi(store: AnalysisStore, allowedOrigin: string | undefine
     if (record) return { available: record.data.enrichmentCoverage.defiPositions, items: record.data.defiPositions };
   });
   app.get<{ Params: IdParams; Querystring: PageQuery }>('/api/v1/analyses/:analysisId/transactions', async (request, reply) => {
-    const selected = page(request.query);
+    const selected = parsePagination(request.query);
     if (!selected) return reply.code(400).send({ error: 'limit must be 1–100 and offset must be nonnegative.' });
     const record = await getRecord(request.params.analysisId, reply);
     if (record) return paginate(record.data.transactions, request.query);
   });
   app.get<{ Params: IdParams; Querystring: PageQuery & { token?: string; direction?: string } }>('/api/v1/analyses/:analysisId/token-movements', async (request, reply) => {
-    const selected = page(request.query);
+    const selected = parsePagination(request.query);
     if (!selected) return reply.code(400).send({ error: 'limit must be 1–100 and offset must be nonnegative.' });
     if (request.query.direction && !['in', 'out'].includes(request.query.direction)) return reply.code(400).send({ error: 'Invalid direction.' });
     const record = await getRecord(request.params.analysisId, reply);
@@ -277,7 +282,7 @@ export function createApi(store: AnalysisStore, allowedOrigin: string | undefine
     if (record) return { items: record.data.protocols };
   });
   app.get<{ Params: ProtocolParams; Querystring: PageQuery }>('/api/v1/analyses/:analysisId/protocols/:protocolId/transactions', async (request, reply) => {
-    const selected = page(request.query);
+    const selected = parsePagination(request.query);
     if (!selected) return reply.code(400).send({ error: 'limit must be 1–100 and offset must be nonnegative.' });
     const record = await getRecord(request.params.analysisId, reply);
     if (!record) return;
@@ -300,7 +305,11 @@ export function createApi(store: AnalysisStore, allowedOrigin: string | undefine
   });
   app.get<{ Params: IdParams }>('/api/v1/analyses/:analysisId/retrieval-status', async (request, reply) => {
     const record = await getRecord(request.params.analysisId, reply);
-    if (record) return { source: record.source, status: record.data.transactionCoverage?.complete === false ? 'transaction-limit-reached' : 'retrieved-pages', transactionCoverage: record.data.transactionCoverage, recordCount: record.data.transactions.length, periodDays: record.periodDays, asOf: record.data.asOf, providerDataCutoff: record.providerDataCutoff };
+    if (!record) return;
+    const transactionCoverage = record.data.transactionCoverage;
+    const status = transactionCoverage?.timedOut ? 'transaction-retrieval-timed-out'
+      : transactionCoverage?.complete === false ? 'transaction-limit-reached' : 'retrieved-pages';
+    return { source: record.source, status, transactionCoverage, recordCount: record.data.transactions.length, periodDays: record.periodDays, asOf: record.data.asOf, providerDataCutoff: record.providerDataCutoff };
   });
   app.get<{ Params: IdParams; Querystring: { format?: string } }>('/api/v1/analyses/:analysisId/export', async (request, reply) => {
     const format = request.query.format ?? 'json';
