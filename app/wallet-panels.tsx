@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentProps, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -139,8 +139,79 @@ function Pager({
   );
 }
 
+function useLedgerPreviews() {
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [hovered, setHovered] = useState<string | null>(null);
+  const visible = hovered ?? expanded;
+
+  return {
+    clear() {
+      setExpanded(null);
+      setHovered(null);
+    },
+    forRow(key: string) {
+      return {
+        open: visible === key,
+        hovered: hovered === key,
+        toggle() {
+          setExpanded(visible === key ? null : key);
+          setHovered(null);
+        },
+        preview(show: boolean) {
+          setHovered((current) => show ? key : current === key ? null : current);
+        },
+      };
+    },
+  };
+}
+
+type LedgerPreview = ReturnType<ReturnType<typeof useLedgerPreviews>['forRow']>;
+type PreviewButton = Pick<ComponentProps<'button'>, 'aria-controls' | 'aria-expanded' | 'onClick'>;
+
+function LedgerPreviewRow({ state, columns, children, details }: {
+  state: LedgerPreview;
+  columns: number;
+  children: (button: PreviewButton) => ReactNode;
+  details: ReactNode;
+}) {
+  const id = useId();
+  const closePreview = (event: ReactPointerEvent<HTMLTableRowElement>) => {
+    if (event.pointerType !== 'mouse') return;
+    const next = event.relatedTarget;
+    if (next instanceof Element && next.closest('[data-ledger-preview]')?.getAttribute('data-ledger-preview') === id) return;
+    state.preview(false);
+  };
+  const row = { 'data-ledger-preview': id, onPointerLeave: closePreview };
+  return <>
+    <TableRow {...row} onPointerEnter={(event) => {
+      if (event.pointerType === 'mouse') state.preview(true);
+    }}>
+      {children({
+        'aria-controls': id,
+        'aria-expanded': state.open,
+        onClick: (event) => {
+          if (!state.hovered || event.detail === 0) state.toggle();
+        },
+      })}
+    </TableRow>
+    <TableRow {...row} className="ledger-preview-row" aria-hidden={!state.open}>
+      <TableCell colSpan={columns} className="ledger-preview-cell">
+        <div id={id} className="ledger-preview" data-open={state.open ? '' : undefined} inert={!state.open}>
+          <div className="ledger-preview-clip">{details}</div>
+        </div>
+      </TableCell>
+    </TableRow>
+  </>;
+}
+
+function TokenContract({ address, symbol }: { address?: string; symbol: string }) {
+  if (tokenKey(address, symbol) === 'native:eth') return <>Native ETH</>;
+  return address && /^0x[a-f0-9]{40}$/i.test(address) ? <code>{address}</code> : <>Not reported</>;
+}
+
 export function BalancesPanel({ data }: { data: WalletData }) {
   const [page, setPage] = useState(0);
+  const previews = useLedgerPreviews();
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<{ column: HoldingSort; ascending: boolean }>({ column: 'value', ascending: false });
   const holdings = useMemo(() => {
@@ -172,7 +243,7 @@ export function BalancesPanel({ data }: { data: WalletData }) {
           <h2>Current holdings</h2>
           <p title={`Snapshot as of ${new Date(data.asOf).toLocaleDateString('en-US', { dateStyle: 'medium', timeZone: 'UTC' })} UTC`}>Token balances valued in USD</p>
         </div>
-        <LedgerSearchMenu label="Search tokens" query={query} onChange={(value) => { setQuery(value); setPage(0); }} />
+        <LedgerSearchMenu label="Search tokens" query={query} onChange={(value) => { setQuery(value); setPage(0); previews.clear(); }} />
       </div>
       <Table className="ledger-table">
         <caption className="sr-only">
@@ -185,6 +256,7 @@ export function BalancesPanel({ data }: { data: WalletData }) {
                 <button className="ledger-sort" type="button" onClick={() => {
                   setSort({ column, ascending: sort.column === column ? !sort.ascending : column === 'symbol' });
                   setPage(0);
+                  previews.clear();
                 }}>{label} <span aria-hidden="true">{sort.column === column ? (sort.ascending ? '↑' : '↓') : '↕'}</span></button>
               </TableHead>
             ))}
@@ -192,29 +264,41 @@ export function BalancesPanel({ data }: { data: WalletData }) {
         </TableHeader>
         <TableBody>
           {holdings.slice(currentPage * HOLDINGS_PAGE_SIZE, (currentPage + 1) * HOLDINGS_PAGE_SIZE).map((h) => (
-            <TableRow key={h.tokenAddress}>
-              <TableCell>
-                <div className="asset-name">
-                  <TokenMark tokenAddress={h.tokenAddress} symbol={h.symbol} />
-                  <div>
-                    <b>{h.symbol}</b>
-                    <small>{h.name}</small>
+            <LedgerPreviewRow key={h.tokenAddress} state={previews.forRow(h.tokenAddress)} columns={4} details={
+              <div className="transaction-detail">
+                <b>Holding details</b>
+                <dl className="ledger-detail-fields">
+                  <div><dt>Asset</dt><dd>{h.name || h.symbol}</dd></div>
+                  <div><dt>Token contract</dt><dd><TokenContract address={h.tokenAddress} symbol={h.symbol} /></dd></div>
+                  <div><dt>Snapshot time</dt><dd>{timestamp(data.asOf)} UTC</dd></div>
+                  {data.totalBalance > 0 && h.value > 0 && <div><dt>Share of portfolio value</dt><dd>{h.value / data.totalBalance < .001 ? '<0.1%' : `${(h.value / data.totalBalance * 100).toFixed(1)}%`}</dd></div>}
+                </dl>
+              </div>
+            }>
+              {(button) => <>
+                <TableCell>
+                  <div className="asset-name">
+                    <TokenMark tokenAddress={h.tokenAddress} symbol={h.symbol} />
+                    <div>
+                      <button type="button" className="ledger-link" aria-label={`Inspect holding ${h.symbol}`} {...button}>{h.symbol}</button>
+                      <small>{h.name}</small>
+                    </div>
                   </div>
-                </div>
-              </TableCell>
-              <TableCell>
-                {quantity(h.balance)} {h.symbol}
-              </TableCell>
-              <TableCell>{preciseUsd(h.price)}</TableCell>
-              <TableCell>
-                <b>{usd(h.value)}</b>
-              </TableCell>
-            </TableRow>
+                </TableCell>
+                <TableCell>
+                  {quantity(h.balance)} {h.symbol}
+                </TableCell>
+                <TableCell>{preciseUsd(h.price)}</TableCell>
+                <TableCell>
+                  <b>{usd(h.value)}</b>
+                </TableCell>
+              </>}
+            </LedgerPreviewRow>
           ))}
           {!holdings.length && <TableRow><TableCell colSpan={4} className="ledger-empty">{snapshot ? 'No assets found.' : 'No current balance snapshot was available.'}</TableCell></TableRow>}
         </TableBody>
       </Table>
-      <Pager page={currentPage} total={holdings.length} pageSize={HOLDINGS_PAGE_SIZE} compact onChange={setPage} />
+      <Pager page={currentPage} total={holdings.length} pageSize={HOLDINGS_PAGE_SIZE} compact onChange={(value) => { setPage(value); previews.clear(); }} />
     </section>
       </div>
     </div>
@@ -247,7 +331,7 @@ export function TransactionTable({
   const [type, setType] = useState('all');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const previews = useLedgerPreviews();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -263,8 +347,8 @@ export function TransactionTable({
   }, [transactions, type, query, activityLayout]);
   const pageSize = activityLayout ? ACTIVITY_PAGE_SIZE : PAGE_SIZE;
   const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
-  const updateQuery = (value: string) => { setQuery(value); setPage(0); setExpanded(null); };
-  const updateType = (value: string) => { setType(value); setPage(0); setExpanded(null); };
+  const updateQuery = (value: string) => { setQuery(value); setPage(0); previews.clear(); };
+  const updateType = (value: string) => { setType(value); setPage(0); previews.clear(); };
   return (
     <div>
       {activityLayout ? (
@@ -300,7 +384,7 @@ export function TransactionTable({
       {monthFilter && <div className="activity-month-filter"><span>Showing {monthFilter.label} · UTC</span><button type="button" className="secondary" onClick={monthFilter.clear}>Clear month</button></div>}
       <Table className="ledger-table">
         <caption className="sr-only">
-          Transactions; select a transaction ID to inspect its token movements
+          Transactions. Hover over a row or select a transaction ID to inspect its details.
         </caption>
         <TableHeader>
           <TableRow>
@@ -321,9 +405,8 @@ export function TransactionTable({
             <TransactionRows
               key={t.hash}
               transaction={t}
-              expanded={expanded === t.hash}
+              state={previews.forRow(t.hash)}
               now={now}
-              onExpand={() => setExpanded(expanded === t.hash ? null : t.hash)}
               onProtocol={onProtocol}
               activityLayout={activityLayout}
             />
@@ -344,7 +427,7 @@ export function TransactionTable({
         compact={activityLayout}
         onChange={(p) => {
           setPage(p);
-          setExpanded(null);
+          previews.clear();
         }}
       />
     </div>
@@ -352,28 +435,52 @@ export function TransactionTable({
 }
 function TransactionRows({
   transaction: t,
-  expanded,
+  state,
   now,
-  onExpand,
   onProtocol,
   activityLayout,
 }: {
   transaction: Transaction;
-  expanded: boolean;
+  state: LedgerPreview;
   now: number;
-  onExpand: () => void;
   onProtocol?: (name: string) => void;
   activityLayout: boolean;
 }) {
+  const details = (
+    <div className="transaction-detail">
+      <b>Transaction details</b>
+      <code>{t.hash}</code>
+      {t.fromAddress && (
+        <div>
+          <p><b>Initiated by</b> <code>{t.fromAddress}</code></p>
+          <p><b>Receipt status</b> {t.successful ? 'Successful' : 'Failed'}</p>
+        </div>
+      )}
+      {t.movements.map((m) => (
+        <div key={m.id}>
+          <span>
+            {m.direction === 'in' ? 'Incoming' : 'Outgoing'}{' '}
+            {quantity(m.amount)} {m.token}
+          </span>
+          <p>
+            <b>From</b> <code>{m.from}</code>
+          </p>
+          <p>
+            <b>To</b> <code>{m.to}</code>
+          </p>
+        </div>
+      ))}
+      <small>{t.successful === undefined ? 'Receipt not verified' : t.successful ? 'Successful receipt' : 'Failed receipt'} · {timestamp(t.timestamp)} UTC</small>
+    </div>
+  );
   return (
-    <>
-      <TableRow>
+    <LedgerPreviewRow state={state} columns={6} details={details}>
+      {(button) => <>
         <TableCell>
           <button
             className="ledger-link"
-            aria-expanded={expanded}
             aria-label={`Inspect transaction ${t.hash}`}
-            onClick={onExpand}
+            {...button}
           >
             {shortAddress(t.hash)}
             {activityLayout && <ChevronDown size={12} className="activity-transaction-chevron" aria-hidden="true" />}
@@ -416,39 +523,8 @@ function TransactionRows({
             {relativeTime(t.timestamp, now)}
           </time>
         </TableCell>
-      </TableRow>
-      {expanded && (
-        <TableRow>
-          <TableCell colSpan={6}>
-            <div className="transaction-detail">
-              <b>Transaction details</b>
-              <code>{t.hash}</code>
-              {t.fromAddress && (
-                <div>
-                  <p><b>Initiated by</b> <code>{t.fromAddress}</code></p>
-                  <p><b>Receipt status</b> {t.successful ? 'Successful' : 'Failed'}</p>
-                </div>
-              )}
-              {t.movements.map((m) => (
-                <div key={m.id}>
-                  <span>
-                  {m.direction === 'in' ? 'Incoming' : 'Outgoing'}{' '}
-                    {quantity(m.amount)} {m.token}
-                  </span>
-                  <p>
-                    <b>From</b> <code>{m.from}</code>
-                  </p>
-                  <p>
-                    <b>To</b> <code>{m.to}</code>
-                  </p>
-                </div>
-              ))}
-              <small>{t.successful === undefined ? 'Receipt not verified' : t.successful ? 'Successful receipt' : 'Failed receipt'} · {timestamp(t.timestamp)} UTC</small>
-            </div>
-          </TableCell>
-        </TableRow>
-      )}
-    </>
+      </>}
+    </LedgerPreviewRow>
   );
 }
 
@@ -504,6 +580,7 @@ function MovementPanel({
   const [query, setQuery] = useState('');
   const [direction, setDirection] = useState('all');
   const [page, setPage] = useState(0);
+  const previews = useLedgerPreviews();
   const [copiedHash, setCopiedHash] = useState<string | null>(null);
   const options = useMemo(() => {
     const symbols = new Map<string, string>();
@@ -544,13 +621,13 @@ function MovementPanel({
           {subtitle && <p>{subtitle}</p>}
         </div>
         <div className="ledger-toolbar">
-          <LedgerSearchMenu label="Search movements" query={query} onChange={(value) => { setQuery(value); setPage(0); }} />
+          <LedgerSearchMenu label="Search movements" query={query} onChange={(value) => { setQuery(value); setPage(0); previews.clear(); }} />
           <div className="ledger-filters">
-            <select aria-label="Token" value={token} onChange={(event) => { setToken(event.target.value); setPage(0); }}>
+            <select aria-label="Token" value={token} onChange={(event) => { setToken(event.target.value); setPage(0); previews.clear(); }}>
               <option value="all">All tokens</option>
               {options.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
             </select>
-            <select aria-label="Direction" value={direction} onChange={(event) => { setDirection(event.target.value); setPage(0); }}>
+            <select aria-label="Direction" value={direction} onChange={(event) => { setDirection(event.target.value); setPage(0); previews.clear(); }}>
               <option value="all">Both ways</option>
               <option value="in">Incoming</option>
               <option value="out">Outgoing</option>
@@ -568,10 +645,10 @@ function MovementPanel({
             const price = movementPrice(movement);
             const isWallet = (address: string) => walletAddress?.toLowerCase() === address?.toLowerCase();
             const protocol = !['Unknown', 'No protocol'].includes(movement.protocol) ? movement.protocol : undefined;
-            const cells = {
+            const cells = (button: PreviewButton) => ({
               Transaction: (
                 <span className="hash-copy" title={movement.hash}>
-                  <span>{shortAddress(movement.hash)}</span>
+                  <button type="button" className="ledger-link" aria-label={`Inspect ${movement.token} transfer ${movement.hash}`} {...button}>{shortAddress(movement.hash)}</button>
                   <button type="button" onClick={() => void copyHash(movement.hash)}
                     aria-label={copiedHash === movement.hash ? 'Transaction ID copied' : `Copy transaction ID ${movement.hash}`}
                     title={copiedHash === movement.hash ? 'Copied' : 'Copy transaction ID'}>
@@ -592,13 +669,32 @@ function MovementPanel({
               Value: price === null ? <span title="USD value unavailable">—</span> : preciseUsd(price),
               Protocol: movement.protocol,
               'Time (UTC)': timestamp(movement.timestamp),
-            };
-            return <TableRow key={movement.id}>{columns.map((column) => <TableCell key={column}>{cells[column]}</TableCell>)}</TableRow>;
+            });
+            return (
+              <LedgerPreviewRow key={movement.id} state={previews.forRow(movement.id)} columns={columns.length} details={
+                <div className="transaction-detail">
+                  <b>Transfer details</b>
+                  <dl className="ledger-detail-fields">
+                    <div><dt>Transaction hash</dt><dd><code>{movement.hash}</code></dd></div>
+                    <div><dt>From</dt><dd><code>{movement.from || 'Not reported'}</code></dd></div>
+                    <div><dt>To</dt><dd><code>{movement.to || 'Not reported'}</code></dd></div>
+                    <div><dt>Token contract</dt><dd><TokenContract address={movement.tokenAddress} symbol={movement.token} /></dd></div>
+                    <div><dt>Protocol</dt><dd>{movement.protocol}</dd></div>
+                    <div><dt>USD valuation</dt><dd>{price === null ? 'Unavailable' : <>{preciseUsd(price)}{movement.usdPriceSource === 'alchemy-daily' ? ' (historical daily price)' : ''}</>}</dd></div>
+                  </dl>
+                </div>
+              }>
+                {(button) => {
+                  const row = cells(button);
+                  return columns.map((column) => <TableCell key={column}>{row[column]}</TableCell>);
+                }}
+              </LedgerPreviewRow>
+            );
           })}
           {!filtered.length && <TableRow><TableCell colSpan={columns.length} className="ledger-empty">No token movements match these filters.</TableCell></TableRow>}
         </TableBody>
       </Table>
-      <Pager page={currentPage} total={filtered.length} pageSize={pageSize} compact={isOverview} onChange={setPage} />
+      <Pager page={currentPage} total={filtered.length} pageSize={pageSize} compact={isOverview} onChange={(value) => { setPage(value); previews.clear(); }} />
     </section>
   );
 }

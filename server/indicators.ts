@@ -43,11 +43,11 @@ export function analyzeIndicators(data: WalletData) {
     });
 
   const totalFlow = data.flows.reduce((sum, flow) => sum + flow.incoming + flow.outgoing, 0);
-  const concentration = totalFlow
-    ? Math.max(...data.flows.map((flow) => flow.incoming + flow.outgoing)) / totalFlow
-    : 0;
   const largestFlow = data.flows.reduce<(typeof data.flows)[number] | undefined>((largest, flow) =>
     !largest || flow.incoming + flow.outgoing > largest.incoming + largest.outgoing ? flow : largest, undefined);
+  const concentration = totalFlow && largestFlow
+    ? (largestFlow.incoming + largestFlow.outgoing) / totalFlow
+    : 0;
   const dailyVolumes = Object.entries(data.transactions.reduce<Record<string, number>>((totals, transaction) => {
     const day = transaction.timestamp.slice(0, 10);
     totals[day] = (totals[day] ?? 0) + transaction.value;

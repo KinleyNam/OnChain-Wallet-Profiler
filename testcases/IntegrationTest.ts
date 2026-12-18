@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { PDFDocument } from 'pdf-lib';
 import { createClient } from 'redis';
 import { type AnalysisRecord, type ProfileResult } from '../server/analysis';
-import { assessAbuse } from '../server/abuse-screening';
+import { assessAbuse, ChainabuseClient, chainabuseKeysFromEnv } from '../server/abuse-screening';
 import { fetchVerifiedReceipts } from '../server/alchemy';
 import { createApi } from '../server/api';
 import { classify } from '../server/classification';
@@ -12,6 +12,7 @@ import { createEtherscanAnalysis } from '../server/etherscan';
 import { calculateIndicators } from '../server/indicators';
 import { createNansenAnalysis } from '../server/nansen';
 import { connectRedis, decodeAnalysis, encodeAnalysis, type AnalysisStore } from '../server/store';
+import { createWalletAnalysis } from '../server/wallet-provider';
 import { lifetimeDays } from '../lib/lifetime';
 import type { Movement, Transaction } from '../lib/wallet-data';
 import { address, id, route, snapshot, timestamp } from './server-fixtures';
@@ -42,6 +43,108 @@ void test('IT-01 lifetime transaction range and recent balance window', async (t
   assert.equal(record.data.enrichmentCoverage.historicalBalances, true);
 });
 
+void test('Nansen reads and normalizes more than 100,000 lifetime transactions', async (t) => {
+  let transactionPages = 0;
+  const blockTimestamp = new Date(Date.now() - 60_000).toISOString();
+  t.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => {
+    if (!url.endsWith('/transactions')) return Promise.resolve(Response.json({ data: [] }));
+    assert.ok(typeof options.body === 'string');
+    const { pagination: { page, per_page } } = JSON.parse(options.body);
+    assert.equal(page, ++transactionPages);
+    assert.equal(per_page, 100);
+    const lastPage = page === 1001;
+    const rows = Array.from({ length: lastPage ? 1 : per_page }, (_, index) => ({
+      transaction_hash: '0x' + ((page - 1) * per_page + index).toString(16).padStart(64, '0'),
+      block_timestamp: blockTimestamp, method: 'Transfer', tokens_sent: [], tokens_received: [], volume_usd: 0,
+    }));
+    return Promise.resolve(Response.json({ data: rows, pagination: { is_last_page: lastPage } }));
+  });
+
+  const record = await createNansenAnalysis(address, lifetimeDays(), 'mock-key');
+  assert.equal(transactionPages, 1001);
+  assert.equal(record.data.transactions.length, 100_001);
+  assert.deepEqual(record.data.transactionCoverage, {
+    complete: true, limit: null, fetched: 100_001, timedOut: undefined,
+  });
+});
+
+void test('Nansen historical balances retain records beyond the former 10,000-record limit', async (t) => {
+  const pages: number[] = [];
+  t.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => {
+    if (!url.endsWith('/historical-balances')) return Promise.resolve(Response.json({ data: [] }));
+    assert.ok(typeof options.body === 'string');
+    const { pagination: { page, per_page } } = JSON.parse(options.body);
+    pages.push(page);
+    const lastPage = page === 11;
+    const row = {
+      block_timestamp: timestamp, token_address: address, token_symbol: 'TOKEN',
+      token_amount: lastPage ? 11 : 1, value_usd: 1,
+    };
+    return Promise.resolve(Response.json({
+      data: Array.from({ length: lastPage ? 1 : per_page }, () => row),
+      pagination: { is_last_page: lastPage },
+    }));
+  });
+
+  const record = await createNansenAnalysis(address, lifetimeDays(), 'mock-key');
+  assert.deepEqual(pages, Array.from({ length: 11 }, (_, index) => index + 1));
+  assert.equal(record.data.enrichmentCoverage.historicalBalances, true);
+  assert.equal(record.data.historicalBalances.length, 10_001);
+  assert.equal(record.data.historicalBalances.at(-1)?.amount, 11);
+});
+
+void test('Wallet analysis starts independent lookups before history finishes and verifies receipts as pages arrive', { timeout: 5_000 }, async (t) => {
+  const firstHash = '0x' + 'a'.repeat(64);
+  const secondHash = '0x' + 'b'.repeat(64);
+  const discovered = new Set<string>();
+  const receiptRequests: string[] = [];
+  let markEarlyLookups!: () => void;
+  const earlyLookups = new Promise<void>((resolve) => { markEarlyLookups = resolve; });
+  let markFirstReceipt!: () => void;
+  const firstReceipt = new Promise<void>((resolve) => { markFirstReceipt = resolve; });
+  const timestamp = new Date(Date.now() - 60_000).toISOString();
+  const row = (hash: string) => ({
+    transaction_hash: hash, block_timestamp: timestamp, method: 'Transfer',
+    tokens_sent: [], tokens_received: [], volume_usd: 0,
+  });
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, options: RequestInit) => {
+    const url = new URL(input);
+    const endpoint = url.pathname.split('/').at(-1)!;
+    discovered.add(endpoint);
+    if (discovered.has('reports') && discovered.has('historical-balances') &&
+        discovered.has('counterparties') && discovered.has('pnl-summary') &&
+        discovered.has('defi-holdings') && discovered.has('dex-trades')) markEarlyLookups();
+
+    if (url.hostname === 'api.chainabuse.com') return Response.json({ count: 0, reports: [] });
+    if (url.hostname === 'rpc.example') {
+      assert.ok(typeof options.body === 'string');
+      const requests = JSON.parse(options.body) as Array<{ id: number; params: [string] }>;
+      receiptRequests.push(...requests.map(({ params: [hash] }) => hash));
+      if (receiptRequests.includes(firstHash)) markFirstReceipt();
+      return Response.json(requests.map(({ id, params: [hash] }) => ({
+        id, result: { transactionHash: hash, from: address, to: null, status: '0x1' },
+      })));
+    }
+    if (endpoint !== 'transactions') return Response.json({ data: [] });
+    assert.ok(typeof options.body === 'string');
+    const { pagination } = JSON.parse(options.body) as { pagination: { page: number } };
+    if (pagination.page === 1) {
+      await earlyLookups;
+      return Response.json({ data: [row(firstHash)], pagination: { is_last_page: false } });
+    }
+    await firstReceipt;
+    return Response.json({ data: [row(firstHash), row(secondHash)], pagination: { is_last_page: true } });
+  });
+  const record = await createWalletAnalysis(address, lifetimeDays(), {
+    nansenKey: 'mock-key', chainabuseKey: 'mock-key', ethereumRpcUrl: 'https://rpc.example',
+  });
+  assert.deepEqual(receiptRequests, [firstHash, secondHash]);
+  assert.equal(record.data.verifiedTransactionCoverage, true);
+  assert.equal(record.data.transactions.length, 2);
+  assert.ok(record.data.transactions.every(({ successful }) => successful));
+  assert.deepEqual(record.data.abuseScreening?.direct, { count: 0 });
+});
+
 void test('receipt verification continues to later batches after an isolated missing receipt', async (t) => {
   const hashes = Array.from({ length: 101 }, (_, index) => '0x' + index.toString(16).padStart(64, '0'));
   const missing = hashes[10];
@@ -69,15 +172,15 @@ void test('a provider timeout preserves transaction pages already retrieved and 
       assert.equal(options.signal?.aborted, false);
       return Response.json([{ id: 0, result: { transactionHash: tx.transaction_hash, from: address, to: null, status: '0x1' } }]);
     }
-    if (url.endsWith('/current-balance')) return Response.json({ data: [] });
-    assert.ok(url.endsWith('/transactions') && typeof options.body === 'string');
+    if (!url.endsWith('/transactions')) return Response.json({ data: [] });
+    assert.ok(typeof options.body === 'string');
     const { pagination } = JSON.parse(options.body) as { pagination: { page: number } };
     if (pagination.page === 1) return Response.json({ data: [tx], pagination: { is_last_page: false } });
     controller.abort();
     throw controller.signal.reason;
   });
   const record = await createNansenAnalysis(address, 2, 'mock-key', 'https://rpc.example', controller.signal);
-  assert.deepEqual(record.data.transactionCoverage, { complete: false, limit: 100_000, fetched: 1, timedOut: true });
+  assert.deepEqual(record.data.transactionCoverage, { complete: false, limit: null, fetched: 1, timedOut: true });
   assert.equal(record.data.balanceSnapshotAvailable, true);
   assert.equal(record.data.transactions[0]?.hash, tx.transaction_hash);
   assert.equal(record.data.transactions[0]?.successful, true);
@@ -151,7 +254,9 @@ void test('BE-04 transaction endpoint enforces pagination boundaries', async (t)
 });
 
 void test('BE-05 create, reuse and refresh the same analysis', async (t) => {
-  const { api } = setup();
+  const { api, store } = setup();
+  const lookup = t.mock.method(store, 'get');
+  const write = t.mock.method(store, 'put');
   t.after(() => api.close());
   const base = '/api/v1/analyses';
   const create = { method: 'POST' as const, url: base, payload: { address } };
@@ -162,6 +267,16 @@ void test('BE-05 create, reuse and refresh the same analysis', async (t) => {
   const cached = await api.inject(create);
   assert.equal(cached.statusCode, 200);
   assert.equal(cached.json<{ reused: boolean }>().reused, true);
+  const readsBeforeReload = lookup.mock.callCount();
+  const bundle = await api.inject({ ...create, payload: { address, includeResults: true } });
+  assert.equal(bundle.statusCode, 200);
+  const result = bundle.json();
+  assert.equal(result.reused, true);
+  assert.equal(lookup.mock.callCount() - readsBeforeReload, 1);
+  assert.equal(write.mock.callCount(), 1);
+  assert.deepEqual(result.wallet, (await api.inject(`${route}/data`)).json().wallet);
+  assert.deepEqual(result.profiles, (await api.inject(`${route}/profiles`)).json());
+  assert.deepEqual(result.indicators, (await api.inject(`${route}/risk-indicators`)).json());
   const refresh = await api.inject({ method: 'POST', url: `${route}/refresh` });
   assert.equal(refresh.statusCode, 201);
   assert.equal(refresh.json<{ reused: boolean }>().reused, false);
@@ -222,7 +337,7 @@ void test('BE-09 Etherscan normalizes wei and ERC-20 units and preserves failed 
   assert.equal(data.balanceSnapshotAvailable, false);
 });
 
-void test('BE-11 Redis adapter uses a 600-second TTL, bounds the local cache and republishes after reconnect', async (t) => {
+void test('BE-11 Redis applies TTL and falls back during a disconnect or stalled read', { timeout: 5_000 }, async (t) => {
   const client = createClient();
   let ready = true;
   let now = Date.parse(timestamp);
@@ -233,8 +348,11 @@ void test('BE-11 Redis adapter uses a 600-second TTL, bounds the local cache and
   t.mock.method(client, 'quit', () => Promise.resolve('OK'));
   t.mock.method(client, 'destroy', () => {});
   t.mock.method(client, 'ping', () => Promise.resolve('PONG'));
-  const lookup = t.mock.method(client, 'get', (key: string) => Promise.resolve(remote.get(key) ?? null));
+  let stalling = false;
+  const lookup = t.mock.method(client, 'get', (key: string) =>
+    stalling ? new Promise<string | null>(() => {}) : Promise.resolve(remote.get(key) ?? null));
   t.mock.method(client, 'set', (key: string, value: string, options: { expiration: { value: number } }) => {
+    if (stalling) return new Promise<string>(() => {});
     remote.set(key, value);
     writes.push({ key, ttl: options.expiration.value });
     return Promise.resolve('OK');
@@ -256,6 +374,9 @@ void test('BE-11 Redis adapter uses a 600-second TTL, bounds the local cache and
   assert.deepEqual(await store.get(id), record);
   now++;
   assert.equal(await store.get(id), null);
+  ready = true;
+  assert.equal(await store.get(id), null);
+  ready = false;
 
   const records = Array.from({ length: 21 }, (_, index) => ({
     ...record, analysisId: index.toString(16).padStart(32, '0'), expiresAt: new Date(now + 600_000).toISOString(),
@@ -271,6 +392,10 @@ void test('BE-11 Redis adapter uses a 600-second TTL, bounds the local cache and
   assert.equal(writes.length, 21);
   assert.ok(writes.slice(1).every(({ ttl }) => ttl === 590));
   assert.deepEqual(await store.get(records[20].analysisId), records[20]);
+  stalling = true;
+  const localOnly = { ...records[20], analysisId: 'f'.repeat(32) };
+  await store.put(localOnly, 590);
+  assert.deepEqual(await store.get(localOnly.analysisId), localOnly);
 });
 
 void test('BE-12 response and PDF export match the saved profile snapshot', async (t) => {
@@ -424,6 +549,42 @@ void test('Chainabuse screens only the entered address and applies a direct repo
   record.data.abuseScreening = await assessAbuse(record.address, 'fixture');
   assert.equal(lookups, 2);
   assert.equal(calculateIndicators(record.data).signals.at(-1)?.detected, false);
+});
+
+void test('Chainabuse tries the five configured keys in order and skips rate-limited keys until Retry-After', async (t) => {
+  const keys = chainabuseKeysFromEnv({
+    CHAINABUSE_API_KEY5: 'fixture-5',
+    CHAINABUSE_API_KEY1: ' fixture-1 ',
+    CHAINABUSE_API_KEY2: 'fixture-2',
+    CHAINABUSE_API_KEY_3: 'fixture-3',
+    CHAINABUSE_API_KEY4: 'fixture-4',
+    CHAINABUSE_API_KEY6: 'fixture-5',
+  });
+  assert.deepEqual(keys, ['fixture-1', 'fixture-2', 'fixture-3', 'fixture-4', 'fixture-5']);
+  const client = new ChainabuseClient(keys);
+  const attempted: string[] = [];
+  const start = Date.parse(timestamp);
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', async (url: URL, options: RequestInit) => {
+    assert.equal(url.searchParams.get('address'), address);
+    const auth = new Headers(options.headers).get('Authorization')!;
+    const key = Buffer.from(auth.slice('Basic '.length), 'base64').toString().split(':')[0];
+    attempted.push(key);
+    return key === keys[4] || now > start
+      ? Response.json({ count: 0, reports: [] })
+      : new Response(null, { status: 429, headers: { 'Retry-After': '120' } });
+  });
+
+  assert.deepEqual((await assessAbuse(address, client)).direct, { count: 0 });
+  assert.deepEqual(attempted, keys);
+  assert.deepEqual((await assessAbuse(address, client)).direct, { count: 0 });
+  assert.equal(attempted.at(-1), keys[4]);
+  assert.equal(attempted.length, 6);
+  now += 120_000;
+  assert.deepEqual((await assessAbuse(address, client)).direct, { count: 0 });
+  assert.equal(attempted.at(-1), keys[0]);
+  assert.equal(attempted.length, 7);
 });
 
 void test('A Chainabuse quota error adds no points and produces no screening result', async (t) => {

@@ -3,17 +3,17 @@ import type { AnalysisRecord } from './analysis';
 import { createEtherscanAnalysis } from './etherscan';
 import { enrichMovementPrices } from './alchemy-prices';
 import { createNansenAnalysis } from './nansen';
-import { assessAbuse } from './abuse-screening';
+import { assessAbuse, type ChainabuseClient } from './abuse-screening';
 
 export type ProviderSettings = {
   nansenKey?: NansenCredentials;
-  chainabuseKey?: string;
+  chainabuseKey?: string | ChainabuseClient;
   etherscanKey?: string;
   ethereumRpcUrl?: string;
 };
 
 export class WalletAnalysisTimeout extends Error {}
-const PROVIDER_BUDGET_MS = 5 * 60_000;
+const PROVIDER_BUDGET_MS = 15 * 60_000;
 
 function mergeProfiles(target: AnalysisRecord, candidate: AnalysisRecord) {
   for (const profile of candidate.profiles) {
@@ -94,9 +94,18 @@ export async function createWalletAnalysis(
   periodDays: number,
   settings: ProviderSettings,
 ): Promise<AnalysisRecord> {
+  const started = performance.now();
   const deadline = AbortSignal.timeout(PROVIDER_BUDGET_MS);
+  const timings: Record<string, number> = {};
+  const timed = <T>(stage: string, task: Promise<T>) => {
+    const start = performance.now();
+    return task.finally(() => { timings[stage] = Math.round(performance.now() - start); });
+  };
+  const abuseScreening = settings.chainabuseKey
+    ? timed('chainabuseMs', settled('Chainabuse', assessAbuse(address, settings.chainabuseKey)))
+    : undefined;
   const [nansen, etherscan] = await Promise.all([
-    settled(
+    timed('nansenMs', settled(
       'Nansen',
       settings.nansenKey ? createNansenAnalysis(
         address,
@@ -105,13 +114,13 @@ export async function createWalletAnalysis(
         settings.ethereumRpcUrl,
         deadline,
       ) : undefined,
-    ),
-    settled(
+    )),
+    timed('etherscanMs', settled(
       'Etherscan',
       settings.etherscanKey
         ? createEtherscanAnalysis(address, periodDays, settings.etherscanKey, deadline)
         : undefined,
-    ),
+    )),
   ]);
 
   const record = nansen ?? etherscan;
@@ -120,10 +129,15 @@ export async function createWalletAnalysis(
   if (!record)
     throw new Error('All configured wallet data providers are unavailable.');
   if (nansen && etherscan) mergeProfiles(record, etherscan);
-  const abuseScreening = settings.chainabuseKey
-    ? assessAbuse(record.address, settings.chainabuseKey)
-    : undefined;
-  await enrichMovementPrices(record, settings.ethereumRpcUrl);
-  if (abuseScreening) record.data.abuseScreening = await abuseScreening;
-  return reconcileWalletAnalysis(record);
+  const [screening] = await Promise.all([
+    abuseScreening,
+    timed('priceEnrichmentMs', enrichMovementPrices(record, settings.ethereumRpcUrl)),
+  ]);
+  if (screening) record.data.abuseScreening = screening;
+  const result = reconcileWalletAnalysis(record);
+  console.info('Wallet analysis timing (ms)', {
+    ...timings,
+    totalMs: Math.round(performance.now() - started),
+  });
+  return result;
 }

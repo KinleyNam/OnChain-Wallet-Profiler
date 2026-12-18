@@ -1,4 +1,4 @@
-import { ArrowDownLeft, ArrowUpRight, ChevronDown, ReceiptText } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 import type { ProfileResult } from '../server/classification';
 import { quantity, shortAddress, timestamp, type Transaction } from '@/lib/wallet-data';
 
@@ -28,13 +28,11 @@ export function ProfileTransactionProof({
           const transaction = transactionByHash.get(reference.hash.toLowerCase());
           const movements = transaction?.movements ?? [];
           const movement = movements.length === 1 ? movements[0] : undefined;
-          const Icon = movement ? movement.direction === 'in' ? ArrowDownLeft : ArrowUpRight : ReceiptText;
           const counterparty = movement?.counterparty;
           return (
             <li key={reference.hash}>
               <details className="proof-transaction">
                 <summary>
-                  <span className="evidence-icon" data-direction={movement?.direction}><Icon size={15} aria-hidden="true" /></span>
                   <span className="proof-transaction-label"><strong>{reference.label}</strong><code title={reference.hash}>{shortAddress(reference.hash)}</code></span>
                   <span className="proof-transaction-meta">
                     {movement && <strong data-direction={movement.direction}>{movement.direction === 'in' ? '+' : '−'}{quantity(Math.abs(movement.amount))} {movement.token}</strong>}

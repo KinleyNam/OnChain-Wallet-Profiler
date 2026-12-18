@@ -9,7 +9,7 @@ function LoadingValue({ width = 'medium' }: { width?: 'short' | 'medium' | 'long
 
 function LoadingMetrics({ labels, hasNotes, noteOnLast }: { labels: readonly string[]; hasNotes?: boolean; noteOnLast?: boolean }) {
   return (
-    <div className="design-metrics">
+    <div className="design-metrics wallet-loading" aria-hidden="true">
       {labels.map((label, index) => (
         <div className="design-metric" key={label}>
           <span>{label}</span>
@@ -77,7 +77,7 @@ export function WalletLoading({ section }: { section: string }) {
       <section className="evidence-list">
         <h2>Profile evidence</h2>
         {[0, 1, 2, 3, 4].map((index) => <div className="profile-evidence-row loading-row" key={index}>
-          <span className="evidence-icon" /><LoadingValue width="long" /><LoadingValue width="short" />
+          <LoadingValue width="long" /><LoadingValue width="short" />
         </div>)}
       </section>
     </div>;

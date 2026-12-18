@@ -107,7 +107,7 @@ export type WalletData = {
   abuseScreening?: AbuseScreening;
   balanceSnapshotAvailable?: boolean;
   usdValuation?: 'complete' | 'partial' | 'unavailable';
-  transactionCoverage?: { complete: boolean; limit: number; fetched: number; timedOut?: boolean };
+  transactionCoverage?: { complete: boolean; limit: number | null; fetched: number; timedOut?: boolean };
   verifiedTransactionCoverage?: boolean;
   transactions: Transaction[];
   movements: Movement[];

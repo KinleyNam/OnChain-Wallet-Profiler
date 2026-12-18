@@ -52,6 +52,7 @@ const profileIcons = {
 };
 
 export function OverviewProfile({ profiles, onEvidence }: { profiles: ProfileResult[]; onEvidence: () => void }) {
+  const assignedCondition = profiles.find((profile) => profile.assigned && profile.score === null);
   const colors = ['#8856f3', '#79a4f5', '#ffc42b'];
   const ranked = profiles.flatMap((profile) => profile.score != null && profile.score > 0 ? [{ ...profile, score: profile.score }] : [])
     .sort((a, b) => b.score - a.score)
@@ -91,7 +92,19 @@ export function OverviewProfile({ profiles, onEvidence }: { profiles: ProfileRes
             })}
           </ul>
         </div>
-      ) : <p className="overview-profile-empty">{profiles.some((profile) => profile.score != null) ? 'No assessed profile earned points.' : 'No scored profiles are available for this wallet.'}</p>}
+      ) : !assignedCondition && (
+        <p className="overview-profile-empty">{profiles.some((profile) => profile.score != null) ? 'No assessed profile earned points.' : 'No scored profiles are available for this wallet.'}</p>
+      )}
+      {assignedCondition && (
+        <div className="overview-condition-profile">
+          <Moon size={20} aria-hidden="true" />
+          <div>
+            <span>Assigned</span>
+            <h3>{assignedCondition.name}</h3>
+            <p>{assignedCondition.evidence}</p>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

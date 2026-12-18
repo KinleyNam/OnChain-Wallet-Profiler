@@ -68,6 +68,55 @@ function retryableRpcError(message = '') {
   );
 }
 
+export function collectPageReceipts(rpcUrl: string) {
+  const controller = new AbortController();
+  const queued = new Set<string>();
+  const verified = new Map<string, VerifiedReceipt>();
+  let work = Promise.resolve();
+  let providerFailed = false;
+
+  return {
+    enqueue(hashes: string[]) {
+      const batch: string[] = [];
+      for (const hash of hashes) {
+        const normalized = hash.toLowerCase();
+        if (queued.has(normalized) || queued.size >= MAX_RECEIPTS_PER_ANALYSIS) continue;
+        queued.add(normalized);
+        batch.push(normalized);
+      }
+      if (!batch.length) return;
+      work = work.then(async () => {
+        if (controller.signal.aborted || providerFailed) return;
+        try {
+          for (const receipt of await fetchVerifiedReceipts(rpcUrl, batch, undefined, controller.signal)) {
+            verified.set(receipt.hash, receipt);
+          }
+        } catch {
+          providerFailed = true;
+          console.warn('Ethereum receipt verification stopped after an RPC error.');
+        }
+      });
+    },
+    async finish(hashes: string[]) {
+      // Verification already ran during retrieval. Allow the remaining batches
+      // the same additional budget previously allotted after history retrieval.
+      const deadline = setTimeout(() => controller.abort(), 25_000);
+      try {
+        await work;
+      } finally {
+        clearTimeout(deadline);
+      }
+      // Failed date ranges can be fetched again by Nansen. Only receipts for
+      // hashes in the final history may contribute to classification.
+      return [...new Set(hashes.map((hash) => hash.toLowerCase()))]
+        .flatMap((hash) => verified.get(hash) ?? []);
+    },
+    cancel() {
+      controller.abort();
+    },
+  };
+}
+
 export async function fetchVerifiedReceipts(
   rpcUrl: string,
   hashes: string[],

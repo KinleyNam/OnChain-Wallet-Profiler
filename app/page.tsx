@@ -194,8 +194,8 @@ export default function Home() {
   useEffect(() => {
     if (!address) return;
     const controller = new AbortController();
-    // Allow time for the five-minute retrieval window and verification.
-    const deadline = AbortSignal.timeout(375_000);
+    // Allow 75 seconds for verification and response after the retrieval window.
+    const deadline = AbortSignal.timeout((15 * 60 + 75) * 1_000);
     loadWalletAnalysis(address, AbortSignal.any([controller.signal, deadline]))
       .then((result) => {
         if (controller.signal.aborted) return;
@@ -298,7 +298,6 @@ export default function Home() {
               </div>
               {error && <p className="error profiler-idle-error" role="alert">{error}</p>}
               <section className="profiler-empty" aria-labelledby="profiler-empty-title">
-                <span className="profiler-empty-icon" aria-hidden="true"><Wallet size={46} strokeWidth={1.7} /></span>
                 <h2 id="profiler-empty-title">Enter a wallet address to start analysis</h2>
                 <p>Paste an Ethereum externally owned account above. Smart contract addresses are identified before analysis begins.</p>
               </section>

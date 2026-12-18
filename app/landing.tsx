@@ -1,8 +1,7 @@
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Activity, ArrowDownUp, ArrowRight, ArrowUpRight, BarChart3, BookOpen,
-  Clock3, FileJson, Layers3, MoonStar, Repeat2,
-  ScanSearch, Search, ShieldCheck, Timer, TrendingUp, UserRoundSearch, Wallet, Waves,
+  Clock3, Layers3, ScanSearch, Search, ShieldCheck, TrendingUp, UserRoundSearch, Wallet, Waves,
 } from 'lucide-react';
 
 const views = [
@@ -17,18 +16,38 @@ const views = [
 ];
 
 const whyUsFeatures = [
-  { icon: Activity, title: 'Wallet behavior analysis', detail: 'See when a wallet was active, what it traded or transferred, and which addresses it interacted with.' },
-  { icon: UserRoundSearch, title: 'Automatic wallet classification', detail: 'See which of five behavioral profiles fit the available evidence, from active trading to long-term holding.' },
-  { icon: ShieldCheck, title: 'Risk assessment', detail: 'See which behavioral checks triggered and whether Chainabuse returned public reports for the entered address.' },
-  { icon: BarChart3, title: 'Easy-to-read visualizations', detail: 'Use weekly charts, activity heatmaps, and balance breakdowns to spot patterns in seconds.' },
+  {
+    title: 'Wallet behavior analysis',
+    detail: 'See when a wallet was active, what it traded or transferred, and which addresses it interacted with.',
+    preview: <LoopingPreview name="weekly-transactions" className="why-us-video why-us-video-rotate" />,
+  },
+  {
+    title: 'Automatic wallet classification',
+    detail: 'See which of five behavioral profiles fit the available evidence, from active trading to long-term holding.',
+    preview: <div className="why-us-classification">
+      {[TrendingUp, Layers3, Wallet].map((Icon, index) => (
+        <div key={index} style={{ animationDelay: '-' + index * 2 + 's' }}><Icon size={17} /><i /><i /></div>
+      ))}
+    </div>,
+  },
+  {
+    title: 'Risk assessment',
+    detail: 'See which behavioral checks triggered and whether Chainabuse returned public reports for the entered address.',
+    preview: <LoopingPreview name="risk-assessment" className="why-us-video why-us-video-rotate" />,
+  },
+  {
+    title: 'Easy-to-read visualizations',
+    detail: 'Use weekly charts, activity heatmaps, and balance breakdowns to spot patterns in seconds.',
+    preview: <LoopingPreview name="activity-heatmap" className="why-us-video" />,
+  },
 ];
 
 const profiles = [
-  { icon: Activity, title: 'Active trader', detail: '10+ verified DEX trades on 3+ days' },
-  { icon: Clock3, title: 'Long-term holder', detail: '80%+ of starting value retained' },
-  { icon: Layers3, title: 'DeFi participant', detail: '5+ verified DeFi actions' },
-  { icon: Wallet, title: 'Staking participant', detail: 'Verified position, deposit and 14+ days' },
-  { icon: MoonStar, title: 'Dormant or new wallet', detail: 'New with little activity, or 90 days inactive' },
+  { title: 'Active trader', detail: '10+ verified DEX trades on 3+ days' },
+  { title: 'Long-term holder', detail: '80%+ of starting value retained' },
+  { title: 'DeFi participant', detail: '5+ verified DeFi actions' },
+  { title: 'Staking participant', detail: 'Verified position, deposit and 14+ days' },
+  { title: 'Dormant or new wallet', detail: 'New with little activity, or 90 days inactive' },
 ];
 
 const riskBands = [
@@ -38,17 +57,17 @@ const riskBands = [
 ];
 
 const signalCards = [
-  { icon: Activity, title: 'Transaction bursts', detail: 'Busiest 10-minute window' },
-  { icon: Repeat2, title: 'Repeated patterns', detail: 'One transaction type dominating activity' },
-  { icon: Timer, title: 'Timing checks', detail: 'Repeated minute of activity' },
-  { icon: Layers3, title: 'DeFi evidence', detail: 'Verified actions in the profile rules' },
-  { icon: ShieldCheck, title: 'Verified receipts', detail: 'On-chain transaction status when available' },
-  { icon: BarChart3, title: 'Activity score', detail: 'Share of seven checks triggered' },
-  { icon: TrendingUp, title: 'Trade P&L', detail: 'Realized results when reported' },
-  { icon: FileJson, title: 'JSON export', detail: 'Download the analysis result' },
-  { icon: Clock3, title: 'Balance snapshots', detail: 'Historical records when available' },
-  { icon: Layers3, title: 'Protocol interactions', detail: 'Named transactions and their evidence' },
-  { icon: Waves, title: 'Counterparty flows', detail: 'Priced incoming and outgoing transfers' },
+  { title: 'Transaction bursts', detail: 'Busiest 10-minute window' },
+  { title: 'Repeated patterns', detail: 'One transaction type dominating activity' },
+  { title: 'Timing checks', detail: 'Repeated minute of activity' },
+  { title: 'DeFi evidence', detail: 'Verified actions in the profile rules' },
+  { title: 'Verified receipts', detail: 'On-chain transaction status when available' },
+  { title: 'Activity score', detail: 'Share of seven checks triggered' },
+  { title: 'Trade P&L', detail: 'Realized results when reported' },
+  { title: 'JSON export', detail: 'Download the analysis result' },
+  { title: 'Balance snapshots', detail: 'Historical records when available' },
+  { title: 'Protocol interactions', detail: 'Named transactions and their evidence' },
+  { title: 'Counterparty flows', detail: 'Priced incoming and outgoing transfers' },
 ].map((card, index) => ({ ...card, delay: index * 110 }));
 
 function tiltSignalCard(event: ReactPointerEvent<HTMLDivElement>) {
@@ -203,7 +222,7 @@ function RisingHeadline({ text, emphasis }: { text: string; emphasis?: string })
   );
 }
 
-function WalletPreview() {
+function LoopingPreview({ name, className }: { name: string; className: string }) {
   const preview = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
@@ -237,18 +256,24 @@ function WalletPreview() {
   }, []);
 
   return (
+    <video
+      className={className}
+      ref={preview}
+      src={`/${name}-preview.mp4`}
+      poster={`/${name}-preview.webp`}
+      preload="none"
+      muted
+      loop
+      playsInline
+      aria-hidden="true"
+    />
+  );
+}
+
+function WalletPreview() {
+  return (
     <section className="hero-showcase" aria-label="Wallet profiler video preview" data-reveal="up">
-      <video
-        className="hero-preview"
-        ref={preview}
-        src="/wallet-profiler-preview.mp4"
-        poster="/wallet-profiler-preview.webp"
-        preload="none"
-        muted
-        loop
-        playsInline
-        aria-hidden="true"
-      />
+      <LoopingPreview name="wallet-profiler" className="hero-preview" />
       <div className="showcase-message">
         <h2><RisingHeadline text="Every Wallet Tells a Story." /></h2>
       </div>
@@ -367,7 +392,7 @@ function ProcessWalkthrough() {
             return (
               <li className={activeStep === index ? 'is-active' : ''} key={title} ref={(row) => { steps.current[index] = row; }}>
                 <button type="button" aria-current={activeStep === index ? 'step' : undefined} onClick={() => goToStep(index)} style={{ '--step-blur': `${blur}px` } as CSSProperties}>
-                  <span className="step-icon"><Icon size={24} strokeWidth={1.8} aria-hidden="true" /></span>
+                  <span className="step-icon" aria-hidden="true"><Icon size={24} strokeWidth={1.8} /></span>
                   <span><span className="step-title">{title}</span><span className="step-detail">{detail}</span></span>
                 </button>
               </li>
@@ -458,9 +483,8 @@ function ProfileMarquee() {
     };
   }, []);
 
-  const cards = profiles.map(({ icon: Icon, title, detail }) => (
+  const cards = profiles.map(({ title, detail }) => (
     <article key={title}>
-      <span className="profile-card-icon"><Icon size={28} strokeWidth={1.7} aria-hidden="true" /></span>
       <div><h3>{title}</h3><p>{detail}</p></div>
     </article>
   ));
@@ -488,6 +512,7 @@ export default function Landing() {
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const backdrop = page.querySelector<HTMLElement>('.hero-motion');
     const revealSequences = page.querySelectorAll('[data-reveal="sequence"]');
+    const whyUsCards = page.querySelectorAll('.why-us-card');
     if (!backdrop) return;
     let observer: IntersectionObserver | undefined;
     let sequenceObserver: IntersectionObserver | undefined;
@@ -538,6 +563,10 @@ export default function Landing() {
 
       sequenceObserver = new IntersectionObserver((entries) => {
         for (const entry of entries) {
+          if (entry.target.matches('.why-us-card')) {
+            entry.target.toggleAttribute('data-motion-visible', entry.isIntersecting);
+            continue;
+          }
           entry.target.toggleAttribute('data-reveal-pending', !entry.isIntersecting);
           entry.target.toggleAttribute('data-revealed', entry.isIntersecting);
         }
@@ -547,6 +576,7 @@ export default function Landing() {
         sequence.setAttribute('data-reveal-pending', '');
         sequenceObserver?.observe(sequence);
       });
+      whyUsCards.forEach((card) => sequenceObserver?.observe(card));
     }
 
     configureMotion();
@@ -625,17 +655,19 @@ export default function Landing() {
           </div>
           <div className="why-us-grid">
             <article className="why-us-card why-us-evidence" data-reveal="up">
-              <span className="why-us-icon"><BookOpen size={23} aria-hidden="true" /></span>
               <div>
                 <h3>Explainable results</h3>
                 <p>See the rules, measured values, and available transactions behind the result. If required evidence is missing, you can see which profile checks could not be assessed.</p>
               </div>
+              <div className="why-us-preview why-us-evidence-preview" aria-hidden="true">
+                <LoopingPreview name="explainable-results" className="why-us-video why-us-video-float" />
+              </div>
             </article>
-            {whyUsFeatures.map(({ icon: Icon, title, detail }) => (
+            {whyUsFeatures.map(({ title, detail, preview }) => (
               <article className="why-us-card" key={title} data-reveal="up">
-                <span className="why-us-icon"><Icon size={20} aria-hidden="true" /></span>
                 <h3>{title}</h3>
                 <p>{detail}</p>
+                <div className="why-us-preview" aria-hidden="true">{preview}</div>
               </article>
             ))}
           </div>
@@ -657,10 +689,9 @@ export default function Landing() {
           <div className="landing-signal-rows" data-reveal="sequence">
             {[signalCards.slice(0, 4), signalCards.slice(4, 7), signalCards.slice(7)].map((row, index) => (
               <div className={`landing-signal-row landing-signal-row-${index + 1}`} key={index}>
-                {row.map(({ icon: Icon, title, detail, delay }) => (
+                {row.map(({ title, detail, delay }) => (
                   <div className="landing-signal-slot" key={title} style={{ animationDelay: `${delay}ms` }} onPointerMove={tiltSignalCard} onPointerLeave={resetSignalCard} onPointerCancel={resetSignalCard}>
                     <article className="landing-signal-card">
-                      <span className="landing-signal-icon"><Icon size={25} strokeWidth={1.8} aria-hidden="true" /></span>
                       <div><h3>{title}</h3><p>{detail}</p></div>
                     </article>
                   </div>

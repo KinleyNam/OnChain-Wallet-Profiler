@@ -61,6 +61,16 @@ function summary(record: AnalysisRecord) {
   };
 }
 
+function analysisResponse(record: AnalysisRecord, reused: boolean, includeResults: boolean) {
+  const metadata = { ...summary(record), reused };
+  return includeResults ? {
+    ...metadata,
+    wallet: record.data,
+    profiles: { primaryProfile: record.primaryProfile, items: record.profiles },
+    indicators: calculateIndicators(record.data),
+  } : metadata;
+}
+
 export function createApi(store: AnalysisStore, configuredOrigin: string | undefined, provider: {
   idFor: (address: string, periodDays: number) => string;
   create: (address: string, periodDays: number) => Promise<AnalysisRecord>;
@@ -155,11 +165,11 @@ export function createApi(store: AnalysisStore, configuredOrigin: string | undef
     return { status: ready ? 'healthy' : 'unavailable', redis: ready ? 'connected' : 'unavailable' };
   });
 
-  async function runAnalysis(address: string, force: boolean, ip: string, reply: FastifyReply) {
+  async function runAnalysis(address: string, force: boolean, ip: string, reply: FastifyReply, includeResults = false) {
     const periodDays = lifetimeDays();
     const id = provider.idFor(address, periodDays);
     const existing = force ? null : await store.get(id);
-    if (existing) return { ...summary(reconcileWalletAnalysis(existing)), reused: true };
+    if (existing) return analysisResponse(reconcileWalletAnalysis(existing), true, includeResults);
     const now = Date.now();
     if (now >= nextQuotaCleanup) {
       for (const [key, entry] of analysisRequests) {
@@ -200,16 +210,16 @@ export function createApi(store: AnalysisStore, configuredOrigin: string | undef
       });
     }
     reply.code(201);
-    return { ...summary(record), reused: reusedInFlight };
+    return analysisResponse(includeResults ? reconcileWalletAnalysis(record) : record, reusedInFlight, includeResults);
   }
 
   app.post('/api/v1/analyses', async (request, reply) => {
-    const body = request.body as { address?: unknown } | null;
+    const body = request.body as { address?: unknown; includeResults?: unknown } | null;
     const address = typeof body?.address === 'string' ? body.address.trim() : '';
     if (!ETHEREUM_ADDRESS.test(address)) {
       return reply.code(400).send({ error: 'Provide a valid Ethereum wallet address.' });
     }
-    return runAnalysis(address, false, request.ip, reply);
+    return runAnalysis(address, false, request.ip, reply, body?.includeResults === true);
   });
 
   app.post<{ Params: IdParams }>('/api/v1/analyses/:analysisId/refresh', async (request, reply) => {

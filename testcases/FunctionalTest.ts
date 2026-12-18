@@ -7,11 +7,37 @@ async function submitAddress(page: Page, value = address) {
   await page.getByRole('button', { name: 'Analyze', exact: true }).click();
 }
 
-test('FE-01 submitting a valid Ethereum address loads the wallet dashboard', async ({ page }) => {
+test('FE-01 analyzes a valid address and reloads the dashboard from a single cached response', async ({ page }) => {
   await analyzeWallet(page);
   await expect(page).toHaveURL(new RegExp(`/profiler/Overview\\?address=${address}`));
   await expect(page.getByRole('heading', { name: 'Behavioral profile' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Export Profile' })).toBeEnabled();
+  const reloadRequests: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/v1/analyses')) reloadRequests.push(`${request.method()} ${path}`);
+  });
+  const cacheResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/v1/analyses' && response.request().method() === 'POST');
+  await page.reload();
+  const response = await cacheResponse;
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toMatchObject({ reused: true, wallet: { address: address.toLowerCase() } });
+  await expect(page.getByRole('button', { name: 'Export Profile' })).toBeEnabled();
+  expect(reloadRequests).toEqual(['POST /api/v1/analyses']);
+});
+
+test.describe('Condition-based profile in the Overview', () => {
+  test.use({ scenario: 'dormant' });
+
+  test('Show the assigned dormant profile when there are no positive profile scores', async ({ page }) => {
+    await analyzeWallet(page);
+    const profileCard = page.locator('.overview-profile-card');
+    await expect(profileCard.getByRole('heading', { name: 'Dormant or new wallet' })).toBeVisible();
+    await expect(profileCard.getByText('Assigned', { exact: true })).toBeVisible();
+    await expect(profileCard.getByText(/No wallet-initiated transactions in 90 days/)).toBeVisible();
+    await expect(profileCard.locator('.profile-donut')).toHaveCount(0);
+  });
 });
 
 test('FE-02 malformed addresses are rejected before sending an analysis request', async ({ page }) => {
@@ -38,6 +64,16 @@ test('FE-04 a pending API request shows loading feedback until results arrive', 
     await expect(page.getByText('Loading analysis', { exact: true })).toBeVisible();
     await expect(page.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'true');
     await expect(page.getByRole('button', { name: 'Copy wallet address' })).toBeDisabled();
+    const placeholder = page.locator('.wallet-loading .loading-value').first();
+    await expect(placeholder).toHaveCSS('animation-name', 'none');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await expect(placeholder).toHaveCSS('animation-name', 'wallet-loading-shimmer');
+    await selectTab(page, 'Risk indicators');
+    const gauge = page.locator('.wallet-loading .risk-score-arc');
+    await expect.poll(() => gauge.evaluate((arc) => getComputedStyle(arc, '::after').animationName))
+      .toBe('wallet-loading-shimmer');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect.poll(() => gauge.evaluate((arc) => getComputedStyle(arc, '::after').animationName)).toBe('none');
   } finally {
     gate.resolve();
   }
@@ -56,15 +92,66 @@ test.describe('Confirmed dates on charts and in the ledger', () => {
     await expect(page.getByRole('heading', { name: 'Weekly volume' })).toBeVisible();
     await expect(page.locator('.overview-weekly-chart .recharts-bar-rectangle').first()).toBeVisible();
 
-    await page.getByRole('button', { name: /^[A-Za-z]+ \d{4}: 2 transactions$/ }).click();
+    const month = page.getByRole('button', { name: /^[A-Za-z]+ \d{4}: 2 transactions$/ });
+    await month.scrollIntoViewIfNeeded();
+    await expect(month).toHaveCSS('animation-name', 'none');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await expect(month).toHaveCSS('animation-name', 'overview-heat-cell-enter');
+    await expect(page.locator('.overview-monthly-heatmap')).toHaveCSS('animation-name', 'none');
+    const delays = await page.locator('.overview-heat-months > .heat').evaluateAll((cells) =>
+      [...new Set(cells.map((cell) => getComputedStyle(cell).animationDelay))]);
+    expect(delays.length).toBeGreaterThan(1);
+    await month.click();
+    await expect(page.getByTitle(/ 14, \d{4}: 1 transactions/)).toHaveCSS('animation-name', 'overview-heat-cell-enter');
     await expect(page.getByTitle(/ 14, \d{4}: 1 transactions/)).toBeVisible();
     await expect(page.getByTitle(/ 21, \d{4}: 1 transactions/)).toBeVisible();
     await page.getByRole('button', { name: 'View daily activity' }).click();
     await expect(page.getByText(/^Showing .+ · UTC$/)).toBeVisible();
+    const activityHeatmap = page.locator('.activity-view .overview-monthly-heatmap');
+    const activityDay = activityHeatmap.getByTitle(/ 14, \d{4}: 1 transactions/);
+    await activityDay.scrollIntoViewIfNeeded();
+    await expect(activityHeatmap).toHaveCSS('animation-name', 'none');
+    await expect(activityDay).toHaveCSS('animation-name', 'overview-heat-cell-enter');
     const ledgerDates = page.getByRole('table').locator('time[datetime]');
     await expect(ledgerDates).toHaveCount(2);
     await expect(page.getByRole('table').locator('time[datetime*="-14T"][title$="UTC"]')).toBeVisible();
     await expect(page.getByRole('table').locator('time[datetime*="-21T"][title$="UTC"]')).toBeVisible();
+
+    const transactionButton = page.getByRole('table').getByRole('button', { name: /^Inspect transaction / }).first();
+    const transactionRow = transactionButton.locator('xpath=ancestor::tr');
+    const details = transactionRow.locator('xpath=following-sibling::tr[1]').locator('.transaction-detail');
+    await transactionRow.hover();
+    await expect(transactionButton).toHaveAttribute('aria-expanded', 'true');
+    await expect(details).toBeVisible();
+    await details.hover();
+    await expect(details).toBeVisible();
+    await page.getByRole('heading', { name: 'Transactions', exact: true }).hover();
+    await expect(details).toBeHidden();
+    await transactionButton.press('Enter');
+    await expect(details).toBeVisible();
+    await transactionButton.press('Enter');
+    await expect(details).toBeHidden();
+
+    await selectTab(page, 'Balances');
+    const holding = page.getByRole('button', { name: 'Inspect holding ETH' });
+    const holdingPreview = page.locator('.holdings-panel .ledger-preview');
+    await holding.hover();
+    await expect(holding).toHaveAttribute('aria-expanded', 'true');
+    await expect(holdingPreview).toHaveCSS('transition-property', /grid-template-rows/);
+    await expect(holdingPreview.getByText('Native ETH')).toBeVisible();
+    await page.getByRole('heading', { name: 'Current holdings' }).hover();
+    await expect(holdingPreview).toBeHidden();
+
+    await selectTab(page, 'Token movements');
+    const movement = page.getByRole('button', { name: /^Inspect ETH transfer / });
+    const movementPreview = page.locator('.movements-panel .ledger-preview');
+    await movement.hover();
+    await expect(movement).toHaveAttribute('aria-expanded', 'true');
+    await expect(movementPreview.getByText(publicHash, { exact: true })).toBeVisible();
+    await page.getByRole('heading', { name: 'Token movements', exact: true }).hover();
+    await expect(movementPreview).toBeHidden();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(movementPreview).toHaveCSS('transition-duration', '0s');
   });
 });
 
@@ -93,6 +180,9 @@ test.describe('Chainabuse screening', () => {
     await expect(screening.getByText(/fixture-direct.*Unchecked/)).toBeVisible();
     await expect(page.locator('.risk-score-count')).toContainText('2 of 7 indicators triggered');
     await expect(page.getByText('Direct Chainabuse report', { exact: true })).toBeVisible();
+    await selectTab(page, 'Profile evidence');
+    await expect(evidenceRow(page, 'Direct Chainabuse report').locator('.evidence-alert')).toHaveText('!');
+    await expect(evidenceRow(page, 'Long-term holder').locator('.evidence-alert')).toHaveCount(0);
   });
 });
 

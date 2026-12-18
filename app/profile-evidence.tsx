@@ -1,4 +1,4 @@
-import { ChevronDown, CircleAlert, Tag } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { CHAINABUSE_REPORT_SIGNAL, formatEvidenceValue, type RiskIndicators, type Transaction } from '@/lib/wallet-data';
 import type { ProfileResult } from '../server/analysis';
@@ -7,15 +7,18 @@ import { ProfileTransactionProof } from './profile-transaction-proof';
 
 export const evidenceMetricLabels = ['Findings', 'Risk findings', 'Average profile score', 'Linked transactions'] as const;
 
-function EvidenceRow({ name, summary, status, risk = false, children }: {
-  name: string; summary: string; status: string; risk?: boolean; children: ReactNode;
+const triggeredStatus = 'Triggered';
+
+function EvidenceRow({ name, summary, status, children }: {
+  name: string; summary: string; status: string; children: ReactNode;
 }) {
-  const Icon = risk ? CircleAlert : Tag;
   return <details className="profile-evidence-row">
     <summary>
-      <span className="evidence-icon"><Icon size={15} aria-hidden="true" /></span>
       <span className="evidence-summary"><strong>{name}</strong><span>{summary}</span></span>
-      <span className="evidence-status">{status}</span>
+      <span className="evidence-status">
+        {status === triggeredStatus && <span className="evidence-alert" aria-hidden="true">!</span>}
+        {status}
+      </span>
       <ChevronDown className="evidence-chevron" size={16} aria-hidden="true" />
     </summary>
     <div className="evidence-body">{children}</div>
@@ -50,7 +53,7 @@ export function ProfileEvidence({ profiles, indicators, transactionByHash, ruleV
     ]} />
     <section className="evidence-list" aria-labelledby="profile-evidence-heading">
       <h2 id="profile-evidence-heading">Profile evidence</h2>
-      {triggered.map((signal) => <EvidenceRow key={signal.name} name={signal.name} summary={signal.value} status="Triggered" risk>
+      {triggered.map((signal) => <EvidenceRow key={signal.name} name={signal.name} summary={signal.value} status={triggeredStatus}>
         {signal.name === CHAINABUSE_REPORT_SIGNAL
           ? <p>This finding comes from Chainabuse public reports. {report && <>Report ID {report.id}.</>}</p>
           : <p>This indicator is calculated from wallet activity. Individual supporting transactions aren’t available for this finding.</p>}

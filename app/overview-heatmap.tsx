@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 
 const monthNames = Array.from({ length: 12 }, (_, month) =>
@@ -24,6 +24,26 @@ export function OverviewHeatmap({ monthlyActivity, dailyActivity, initialMonth, 
   const [month, setMonth] = useState<string | null>(() => initialMonth && monthlyActivity.has(initialMonth) ? initialMonth : null);
   const panel = useRef<HTMLElement>(null);
   const restoreFocusTo = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    const heatmap = panel.current;
+    if (!heatmap) return;
+    const rows = heatmap.querySelectorAll('.overview-heat-months:not([aria-hidden]), .overview-heat-days > :is(.heat, .overview-heat-day-empty)');
+    if (!rows.length || !('IntersectionObserver' in window)) return;
+    heatmap.setAttribute('data-heat-pending', '');
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting && entry.intersectionRatio >= 0.25)) return;
+      heatmap.removeAttribute('data-heat-pending');
+      heatmap.setAttribute('data-heat-visible', '');
+      observer.disconnect();
+    }, { threshold: 0.25 });
+    rows.forEach((row) => observer.observe(row));
+    return () => {
+      observer.disconnect();
+      heatmap.removeAttribute('data-heat-pending');
+      heatmap.removeAttribute('data-heat-visible');
+    };
+  }, [month]);
 
   useEffect(() => {
     if (!restoreFocusTo.current) return;
@@ -62,12 +82,14 @@ export function OverviewHeatmap({ monthlyActivity, dailyActivity, initialMonth, 
               const day = index + 1;
               const date = `${month}-${String(day).padStart(2, '0')}`;
               const count = byDay.get(date);
+              const position = index + firstDay.getUTCDay();
+              const animationDelay = (position % 7 * 50 + Math.floor(position / 7) * 45) + 'ms';
               if (count === undefined) {
-                return <span className="overview-heat-day-empty" key={date} title="Outside available history">{day}</span>;
+                return <span className="overview-heat-day-empty" key={date} style={{ animationDelay }} title="Outside available history">{day}</span>;
               }
               const label = `${dayLabel(date)}: ${count.toLocaleString()} transactions`;
               return (
-                <span className={`heat level-${heatLevel(count, dayMax)}`} key={date} title={label}>
+                <span className={`heat level-${heatLevel(count, dayMax)}`} key={date} style={{ animationDelay }} title={label}>
                   <span aria-hidden="true">{day}</span>
                   <span className="sr-only">{label}</span>
                 </span>
@@ -86,7 +108,7 @@ export function OverviewHeatmap({ monthlyActivity, dailyActivity, initialMonth, 
           <div className="overview-heat-months" aria-hidden="true">
             <span />{monthNames.map((name) => <span key={name}>{name}</span>)}
           </div>
-          {years.map((year) => (
+          {years.map((year, row) => (
             <div className="overview-heat-months" key={year}>
               <span>{year}</span>
               {monthNames.map((name, index) => {
@@ -94,7 +116,7 @@ export function OverviewHeatmap({ monthlyActivity, dailyActivity, initialMonth, 
                 const count = monthlyActivity.get(key);
                 if (count === undefined) return <span key={name} />;
                 const label = `${monthLabel(key)}: ${count.toLocaleString()} transactions`;
-                return <button type="button" key={name} data-heat-month={key} className={`heat level-${heatLevel(count, monthMax)}`} aria-label={label} title={label} onClick={() => {
+                return <button type="button" key={name} data-heat-month={key} style={{ animationDelay: (index * 55 + Math.min(row, 5) * 35) + 'ms' }} className={`heat level-${heatLevel(count, monthMax)}`} aria-label={label} title={label} onClick={() => {
                   restoreFocusTo.current = '.overview-heat-back';
                   setMonth(key);
                 }} />;

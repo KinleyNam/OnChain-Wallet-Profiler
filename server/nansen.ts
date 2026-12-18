@@ -18,7 +18,7 @@ import {
   type Transaction,
   type WalletData,
 } from '../lib/wallet-data';
-import { fetchVerifiedReceipts, type VerifiedReceipt } from './alchemy';
+import { collectPageReceipts, type VerifiedReceipt } from './alchemy';
 import { ETHEREUM_START_DATE } from '../lib/lifetime';
 import {
   extractDefiActions,
@@ -31,11 +31,9 @@ const API = 'https://api.nansen.ai/api/v1/profiler/address';
 const DEFI_API = 'https://api.nansen.ai/api/v1/portfolio/defi-holdings';
 const DEX_API = 'https://api.nansen.ai/api/v1/profiler/dex-trades';
 const DAY = 86_400_000;
-export const MAX_NANSEN_TRANSACTIONS = 100_000;
 const PAGINATION = {
-  transactions: { perPage: 100, maxPages: MAX_NANSEN_TRANSACTIONS / 100 },
   'current-balance': { perPage: 1000, maxPages: 10 },
-  'historical-balances': { perPage: 1000, maxPages: 10 },
+  'historical-balances': { perPage: 1000, maxPages: null },
   counterparties: { perPage: 1000, maxPages: 10 },
 } as const;
 type Page<T> = { data: T[]; pagination?: { is_last_page?: boolean } };
@@ -170,7 +168,12 @@ async function allPages<T>(
 ) {
   const { perPage, maxPages } = PAGINATION[endpoint];
   const rows: T[] = [];
-  for (let page = 1; page <= maxPages; page++) {
+  for (let page = 1; ; page++) {
+    if (maxPages !== null && page > maxPages) {
+      throw new Error(
+        `Nansen ${endpoint} exceeded the ${maxPages * perPage}-record retrieval limit; analysis was not saved.`,
+      );
+    }
     const response = await request<T>(key, endpoint, {
       ...body,
       pagination: { page, per_page: perPage },
@@ -182,9 +185,6 @@ async function allPages<T>(
     )
       return rows;
   }
-  throw new Error(
-    `Nansen ${endpoint} exceeded the ${maxPages * perPage}-record retrieval limit; analysis was not saved.`,
-  );
 }
 
 async function transactionPages(
@@ -193,16 +193,16 @@ async function transactionPages(
   from: string,
   to: string,
   signal?: AbortSignal,
+  onPage?: (rows: NansenTransaction[]) => void,
 ) {
-  const { perPage, maxPages } = PAGINATION.transactions;
+  const perPage = 100;
   const body = { address, chain: 'ethereum', hide_spam_token: true };
   const fetchRange = async (
     rangeFrom: string,
     rangeTo: string,
-    budget: { pages: number },
   ) => {
     const rows: NansenTransaction[] = [];
-    for (let page = 1; budget.pages < maxPages; page++) {
+    for (let page = 1; ; page++) {
       let response: Page<NansenTransaction>;
       try {
         response = await request<NansenTransaction>(key, 'transactions', {
@@ -214,35 +214,28 @@ async function transactionPages(
         if (signal?.aborted) return { rows, complete: false, timedOut: true };
         throw error;
       }
-      budget.pages++;
       rows.push(...response.data);
+      onPage?.(response.data);
       if (response.pagination?.is_last_page === true ||
         (response.pagination?.is_last_page === undefined && response.data.length < perPage)) {
         return { rows, complete: true };
       }
     }
-    return { rows, complete: false };
   };
 
-  const budget = { pages: 0 };
   const date = (day: number) => new Date(day).toISOString().slice(0, 10);
   const fetchAdaptive = async (
     rangeFrom: string,
     rangeTo: string,
   ): Promise<{ rows: NansenTransaction[]; complete: boolean; timedOut?: boolean }> => {
-    if (budget.pages >= maxPages) return { rows: [], complete: false };
-    const before = budget.pages;
     try {
-      return await fetchRange(rangeFrom, rangeTo, budget);
+      return await fetchRange(rangeFrom, rangeTo);
     } catch (error) {
       const first = Date.parse(`${rangeFrom}T00:00:00Z`);
       const last = Date.parse(`${rangeTo}T00:00:00Z`);
       const days = Math.round((last - first) / DAY) + 1;
       if (!(error instanceof NansenRequestError) ||
         ![500, 502, 503, 504].includes(error.status) || days <= 30) throw error;
-      // A failed range may have consumed successful pages before failing.
-      // Its rows are discarded, so restore their place in the record budget.
-      budget.pages = before;
       const olderEnd = first + (Math.floor(days / 2) - 1) * DAY;
       console.warn(`Nansen transactions ${days}-day request failed (${error.status}); splitting the date range.`);
       const newer = await fetchAdaptive(date(olderEnd + DAY), rangeTo);
@@ -683,22 +676,29 @@ export async function createNansenAnalysis(
     .toISOString()
     .slice(0, 10);
   let dexComplete = true;
-  const [balanceSnapshot, history] = await Promise.all([
-    allPages<Balance>(key, 'current-balance', {
-      address: normalized,
-      chain: 'ethereum',
-      hide_spam_token: true,
-    }, signal).catch((error: unknown) => {
-      if (signal?.aborted) return undefined;
-      throw error;
-    }),
-    transactionPages(key, normalized, from, to, signal),
-  ]);
-  const balances = balanceSnapshot ?? [];
-  const { rows: transactions, complete: transactionsComplete, timedOut } = history;
-  if (timedOut && !transactions.length) signal?.throwIfAborted();
-  const [historicalBalances, counterparties, pnlSummary, defiHoldings, dexTrades, receipts] =
-    await Promise.all([
+  const started = performance.now();
+  const timings: Record<string, number> = {};
+  const timed = <T>(stage: string, task: Promise<T>) => {
+    const start = performance.now();
+    return task.finally(() => { timings[stage] = Math.round(performance.now() - start); });
+  };
+  const receiptCollector = ethereumRpcUrl ? collectPageReceipts(ethereumRpcUrl) : undefined;
+  const historyTask = timed('transactionHistoryMs', transactionPages(
+    key, normalized, from, to, signal,
+    receiptCollector ? (rows) => receiptCollector.enqueue(rows.map((row) => row.transaction_hash)) : undefined,
+  ));
+  const balanceTask = timed('currentBalancesMs', allPages<Balance>(key, 'current-balance', {
+    address: normalized,
+    chain: 'ethereum',
+    hide_spam_token: true,
+  }, signal).catch((error: unknown) => {
+    if (signal?.aborted) return undefined;
+    throw error;
+  }));
+
+  // Fixed fan-out: five independent enrichment lanes. Each paginated lane
+  // keeps just one request in flight, alongside history and current balances.
+  const enrichmentTask = timed('enrichmentMs', Promise.all([
       optional(
         'historical balances',
         allPages<NansenHistoricalBalance>(key, 'historical-balances', {
@@ -742,18 +742,20 @@ export async function createNansenAnalysis(
           order_by: [{ field: 'block_timestamp', direction: 'DESC' }],
         }, () => { dexComplete = false; }, signal),
       ),
-      ethereumRpcUrl
-        ? optional(
-            'Ethereum receipt',
-            fetchVerifiedReceipts(
-              ethereumRpcUrl,
-              transactions.map((row) => row.transaction_hash),
-              undefined,
-              AbortSignal.timeout(25_000),
-            ),
-          )
-        : Promise.resolve(undefined),
-    ]);
+  ]));
+  const receiptTask = receiptCollector && historyTask.then((history) =>
+    timed('receiptDrainMs', receiptCollector.finish(history.rows.map((row) => row.transaction_hash))),
+  );
+
+  const [balanceSnapshot, history, [historicalBalances, counterparties, pnlSummary, defiHoldings, dexTrades], receipts] =
+    await Promise.all([balanceTask, historyTask, enrichmentTask, receiptTask]).catch((error: unknown) => {
+      receiptCollector?.cancel();
+      throw error;
+    });
+  const balances = balanceSnapshot ?? [];
+  const { rows: transactions, complete: transactionsComplete, timedOut } = history;
+  if (timedOut && !transactions.length) signal?.throwIfAborted();
+  const classifyStarted = performance.now();
   const data = normalizeNansen(
     normalized,
     periodDays,
@@ -765,7 +767,7 @@ export async function createNansenAnalysis(
   data.balanceSnapshotAvailable = balanceSnapshot !== undefined;
   data.transactionCoverage = {
     complete: transactionsComplete,
-    limit: PAGINATION.transactions.perPage * PAGINATION.transactions.maxPages,
+    limit: null,
     fetched: transactions.length,
     timedOut,
   };
@@ -922,6 +924,14 @@ export async function createNansenAnalysis(
     }
   }
   expandDisplayedProtocols(data, normalized, transactions, counterparties, receipts);
+  console.info('Nansen analysis timing (ms)', {
+    ...timings,
+    normalizationAndClassificationMs: Math.round(performance.now() - classifyStarted),
+    totalMs: Math.round(performance.now() - started),
+    transactions: transactions.length,
+    receiptsVerified: receipts?.length ?? 0,
+    historyComplete: transactionsComplete,
+  });
   return {
     analysisId: analysisIdFor(normalized, periodDays),
     address: normalized,

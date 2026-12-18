@@ -1,4 +1,5 @@
 import { NansenClient, nansenKeysFromEnv } from './nansen-client';
+import { ChainabuseClient, chainabuseKeysFromEnv } from './abuse-screening';
 import { config } from 'dotenv';
 import { createApi } from './api';
 import { connectRedis, type AnalysisStore } from './store';
@@ -7,8 +8,8 @@ import { createWalletAnalysis } from './wallet-provider';
 import { fetchEthereumAddressType } from './alchemy';
 
 config({ path: ['server/.env.local', '.env'], quiet: true });
-const chainabuseKey = [process.env.CHAINABUSE_API_KEY, process.env.CHAINABUSE_API_KEY1, process.env.CHAINABUSE_API_KEY_1]
-  .map((key) => key?.trim()).find(Boolean);
+const chainabuseKeys = chainabuseKeysFromEnv(process.env);
+const chainabuseKey = chainabuseKeys.length ? new ChainabuseClient(chainabuseKeys) : undefined;
 const redisUrl = process.env.REDIS_URL;
 if (!redisUrl) {
   console.error('REDIS_URL is required. See server/README.md.');

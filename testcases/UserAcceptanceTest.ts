@@ -30,7 +30,13 @@ test('UAT-02 navigate between analysis views and inspect their content', async (
       await expect(panel.getByRole('cell', { name: '1', exact: true })).toBeVisible();
       await panel.getByRole('button', { name: /^View transactions for 0x/ }).click();
       const dialog = page.getByRole('dialog', { name: 'Centralized exchange' });
-      await expect(dialog.getByRole('button', { name: `Inspect transaction ${publicHash}` })).toBeVisible();
+      const transaction = dialog.getByRole('button', { name: `Inspect transaction ${publicHash}` });
+      await transaction.hover();
+      await expect(transaction).toHaveAttribute('aria-expanded', 'true');
+      await expect(dialog.getByText('Transaction details', { exact: true })).toBeVisible();
+      await dialog.getByRole('heading', { name: 'Centralized exchange' }).hover();
+      await expect(transaction).toHaveAttribute('aria-expanded', 'false');
+      await expect(dialog.getByText('Transaction details', { exact: true })).toBeHidden();
       await page.keyboard.press('Escape');
     }
   }

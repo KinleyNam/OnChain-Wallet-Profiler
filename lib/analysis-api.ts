@@ -33,22 +33,43 @@ async function json<T>(path: string, options?: RequestInit): Promise<T> {
   return body as T;
 }
 
+type AnalysisMetadata = {
+  source: string;
+  sources?: string[];
+  periodDays: number;
+  ruleVersion: string;
+  mappingVersion: string;
+  providerDataCutoff: string | null;
+};
+type AnalysisProfiles = { primaryProfile: string; items: ProfileResult[] };
+type AnalysisResults = { wallet: WalletData; profiles: AnalysisProfiles; indicators: RiskIndicators };
+
 export async function loadWalletAnalysis(address: string, signal?: AbortSignal) {
-  const created = await json<{ analysisId: string }>('/api/v1/analyses', {
+  const created = await json<AnalysisMetadata & { analysisId: string } & Partial<AnalysisResults>>('/api/v1/analyses', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ address }),
+    body: JSON.stringify({ address, includeResults: true }),
     signal,
   });
-  const [result, profiles, indicators] = await Promise.all([
-    json<{ wallet: WalletData; analysis: { source: string; sources?: string[]; periodDays: number; ruleVersion: string; mappingVersion: string; providerDataCutoff: string | null } }>(`/api/v1/analyses/${created.analysisId}/data`, { signal }),
-    json<{ primaryProfile: string; items: ProfileResult[] }>(`/api/v1/analyses/${created.analysisId}/profiles`, { signal }),
-    json<RiskIndicators>(`/api/v1/analyses/${created.analysisId}/risk-indicators`, { signal }),
-  ]);
-  if (!result.wallet || result.wallet.address.toLowerCase() !== address.toLowerCase() || result.wallet.days !== result.analysis.periodDays) {
+  const { analysisId } = created;
+  let { wallet, profiles, indicators } = created;
+  let analysis: AnalysisMetadata = created;
+  if (!wallet || !profiles || !indicators) {
+    // Support a backend deployed before the bundled response was added.
+    const base = `/api/v1/analyses/${analysisId}`;
+    const [result, legacyProfiles, legacyIndicators] = await Promise.all([
+      json<{ wallet: WalletData; analysis: AnalysisMetadata }>(`${base}/data`, { signal }),
+      json<AnalysisProfiles>(`${base}/profiles`, { signal }),
+      json<RiskIndicators>(`${base}/risk-indicators`, { signal }),
+    ]);
+    ({ wallet, analysis } = result);
+    profiles = legacyProfiles;
+    indicators = legacyIndicators;
+  }
+  if (!wallet || wallet.address.toLowerCase() !== address.toLowerCase() || wallet.days !== analysis.periodDays) {
     throw new Error('The analysis service returned an unexpected wallet result.');
   }
-  return { wallet: result.wallet, analysisId: created.analysisId, analysis: result.analysis, profiles, indicators };
+  return { wallet, analysisId, analysis, profiles, indicators };
 }
 
 export async function downloadWalletProfilePdf(analysisId: string) {

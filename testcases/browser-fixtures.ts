@@ -9,7 +9,7 @@ import type { Movement, Transaction } from '../lib/wallet-data';
 
 export const address = '0x742d35Cc6634C0532925a3b844Bc454e4438f44e';
 export const publicHash = '0x6804c229762c56c8c3ce3ca81c484e6aef1b2bc8cd7b5e304f3f661bc8833c8d';
-type Scenario = 'standard' | 'recent' | 'empty' | 'provider-error' | 'abuse-screened';
+type Scenario = 'standard' | 'recent' | 'empty' | 'provider-error' | 'abuse-screened' | 'dormant';
 export const providerErrorDetail = 'fixture-only provider detail';
 
 function analysisFixture(analysisId: string, periodDays: number, partial: boolean, scenario: Scenario): AnalysisRecord {
@@ -17,7 +17,9 @@ function analysisFixture(analysisId: string, periodDays: number, partial: boolea
   // Use a public address and hash with controlled balances, activity and coverage.
   const month = new Date(cutoff);
   const previousMonth = (day: number) => new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() - 1, day, 12)).toISOString();
-  const timestamp = scenario === 'recent' ? previousMonth(14) : '2026-06-14T07:49:23.000Z';
+  const timestamp = scenario === 'recent' ? previousMonth(14) : scenario === 'dormant'
+    ? new Date(Date.parse(cutoff) - 365 * 86_400_000).toISOString()
+    : '2026-06-14T07:49:23.000Z';
   const counterparty = '0x' + 'a'.repeat(40);
   const movement: Movement = {
     id: publicHash + ':out:0', hash: publicHash, timestamp, token: 'ETH', direction: 'out',
@@ -31,7 +33,11 @@ function analysisFixture(analysisId: string, periodDays: number, partial: boolea
     hash: '0x' + 'b'.repeat(64), timestamp: scenario === 'recent' ? previousMonth(21) : timestamp, type: 'Supply', protocol: 'Aave', value: 100,
     successful: partial ? undefined : true, movements: [],
   };
-  const data = normalizeNansen(address.toLowerCase(), periodDays, cutoff, [], []);
+  const balances = scenario === 'recent' ? [{
+    token_address: 'eth', token_symbol: 'ETH', token_name: 'Ether',
+    token_amount: 2, price_usd: 1_000, value_usd: 2_000,
+  }] : [];
+  const data = normalizeNansen(address.toLowerCase(), periodDays, cutoff, balances, []);
   if (scenario !== 'empty') {
     data.transactions = [transfer, protocolTransaction];
     data.movements = [movement];
@@ -57,7 +63,14 @@ function analysisFixture(analysisId: string, periodDays: number, partial: boolea
     };
   }
 
-  const profiles = classify(partial ? { cutoff } : {
+  const profiles = classify(scenario === 'dormant' ? {
+    cutoff,
+    activeTrader: { dexTransactions: 0, outgoingTransactions: 0, tradingDays: 0, tradedTokenIds: [] },
+    dormantOrNew: {
+      firstActivityKnown: true, firstActivityAt: timestamp,
+      lifetimeInitiatedTransactions: 1, initiatedTransactions90d: 0,
+    },
+  } : partial ? { cutoff } : {
     cutoff,
     activeTrader: { dexTransactions: 0, outgoingTransactions: 1, tradingDays: 0, tradedTokenIds: [] },
     longTermHolder: {

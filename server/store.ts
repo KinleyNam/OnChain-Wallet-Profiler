@@ -20,6 +20,20 @@ export function decodeAnalysis(value: string): AnalysisRecord {
   return JSON.parse(json) as AnalysisRecord;
 }
 
+const REDIS_COMMAND_TIMEOUT_MS = 1_000;
+
+async function withRedisDeadline<T>(command: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('Redis command timed out')), REDIS_COMMAND_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([command, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function connectRedis(
   url: string,
   client = createClient({ url, disableOfflineQueue: true }),
@@ -75,13 +89,15 @@ export async function connectRedis(
     async get(id) {
       if (client.isReady) {
         try {
-          const value = await client.get(`analysis:${id}`);
+          const value = await withRedisDeadline(client.get(`analysis:${id}`));
           if (value) {
             const record = decodeAnalysis(value);
             const remainingSeconds = Math.max(0,
               Math.ceil((Date.parse(record.expiresAt) - Date.now()) / 1_000));
-            if (remainingSeconds) remember(id, value, remainingSeconds);
-            return record;
+            if (remainingSeconds) {
+              remember(id, value, remainingSeconds);
+              return record;
+            }
           }
         } catch (error) {
           warn(error);
@@ -94,9 +110,9 @@ export async function connectRedis(
       remember(record.analysisId, value, ttlSeconds);
       if (client.isReady) {
         try {
-          await client.set(`analysis:${record.analysisId}`, value, {
+          await withRedisDeadline(client.set(`analysis:${record.analysisId}`, value, {
             expiration: { type: 'EX', value: ttlSeconds },
-          });
+          }));
         } catch (error) {
           warn(error);
         }
@@ -105,7 +121,7 @@ export async function connectRedis(
     async ping() {
       if (!client.isReady) return false;
       try {
-        return (await client.ping()) === 'PONG';
+        return (await withRedisDeadline(client.ping())) === 'PONG';
       } catch (error) {
         warn(error);
         return false;
